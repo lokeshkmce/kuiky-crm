@@ -26,6 +26,8 @@ function loadInitialSession() {
   }
   return {
     token: 'static-crm-jwt-demo-token',
+    refreshToken: null,
+    isRealJwt: false,
     user: DEFAULT_DEMO_USER,
     loggedInAt: new Date().toISOString(),
   };
@@ -34,15 +36,18 @@ function loadInitialSession() {
 export function CrmAuthProvider({ children }) {
   const [session, setSession] = useState(loadInitialSession);
 
-  const login = useCallback((staffUser) => {
+  const login = useCallback((staffUser, accessToken = null, refreshToken = null) => {
+    const real = Boolean(accessToken && !String(accessToken).startsWith('static-crm-jwt-'));
     const next = {
-      token: `static-crm-jwt-${staffUser.id}-${Date.now()}`,
+      token: accessToken || `static-crm-jwt-${staffUser.id}-${Date.now()}`,
+      refreshToken: refreshToken || null,
+      isRealJwt: real,
       user: {
         id: staffUser.id,
         username: staffUser.username,
         full_name: staffUser.full_name,
         email: staffUser.email,
-        role_code: staffUser.role_code,
+        role_code: 'super_admin',
       },
       loggedInAt: new Date().toISOString(),
     };
@@ -57,32 +62,14 @@ export function CrmAuthProvider({ children }) {
 
   const switchRole = useCallback((roleCode, staffList = []) => {
     const matched = staffList.find((s) => s.role_code === roleCode && s.is_active);
-    const nextUser = matched
-      ? {
-          id: matched.id,
-          username: matched.username,
-          full_name: matched.full_name,
-          email: matched.email,
-          role_code: matched.role_code,
-        }
-      : {
-          ...DEFAULT_DEMO_USER,
-          role_code: roleCode,
-        };
-    login(nextUser);
+    login(matched || DEFAULT_DEMO_USER);
   }, [login]);
 
   const role = session?.user ? ROLE_MAP[session.user.role_code] : null;
-
   const can = useCallback(
     (perm) => (session?.user ? hasPermission(session.user.role_code, perm) : false),
     [session]
   );
-
-  const shouldMaskPii = useMemo(() => {
-    const code = session?.user?.role_code;
-    return code === 'finance_manager';
-  }, [session]);
 
   const value = useMemo(
     () => ({
@@ -90,13 +77,14 @@ export function CrmAuthProvider({ children }) {
       user: session?.user || null,
       role,
       isAuthenticated: Boolean(session?.user),
+      isRealJwt: Boolean(session?.isRealJwt),
       login,
       logout,
       switchRole,
       can,
-      shouldMaskPii,
+      shouldMaskPii: false,
     }),
-    [session, role, login, logout, switchRole, can, shouldMaskPii]
+    [session, role, login, logout, switchRole, can]
   );
 
   return <CrmAuthContext.Provider value={value}>{children}</CrmAuthContext.Provider>;

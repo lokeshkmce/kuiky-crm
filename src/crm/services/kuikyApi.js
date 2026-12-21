@@ -376,3 +376,37 @@ export async function createSubcategoryApi(payload) {
   const res = await crmClient.post(KUIKY_ENDPOINTS.SUBCATEGORIES, payload);
   return res.data;
 }
+
+/**
+ * Authenticates against the real Django POST /kukiy/login/ endpoint.
+ * Matches the payload & token keys used in Kuiky-web's authService.jsx.
+ */
+export async function loginApi(identifier, password) {
+  const id = String(identifier || '').trim();
+  const payload = {
+    username: id,
+    email: id,
+    mobile: id,
+    mobile_number: id,
+    phone: id,
+    password,
+  };
+  const res = await crmClient.post(KUIKY_ENDPOINTS.LOGIN, payload);
+  const d = res.data || {};
+  const accessToken =
+    d.access || d.token || d.access_token || d.jwt_token || d.accessToken || null;
+  const refreshToken = d.refresh || d.refresh_token || d.refreshToken || null;
+  const userObj = d.user || d.customer || (d.id ? d : {});
+  return {
+    accessToken,
+    refreshToken,
+    user: {
+      id: userObj?.id || userObj?.user_id || d.user_id || d.id || 1,
+      username: userObj?.username || userObj?.name || id,
+      full_name: userObj?.name || userObj?.username || userObj?.mname || id,
+      email: userObj?.email || (id.includes('@') ? id : 'admin@kuiky.in'),
+      role_code: 'super_admin',
+    },
+    raw: d,
+  };
+}

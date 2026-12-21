@@ -3,30 +3,55 @@ import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, Lock, ArrowRight } from 'lucide-react';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useCrmStore } from '../context/CrmStoreContext';
+import { loginApi } from '../services/kuikyApi';
+import { extractApiError } from '../services/crmClient';
 import kuikyLogoDark from '../assets/kuiky-logo-dark.png';
 import kuikyLogoLight from '../assets/kuiky-logo.png';
 
 export default function CrmLoginPage() {
   const { login } = useCrmAuth();
-  const { data } = useCrmStore();
+  const { data, refreshLiveData } = useCrmStore();
   const navigate = useNavigate();
-  const [username, setUsername] = useState('admin.kuiky');
-  const [password, setPassword] = useState('demo-staff-password');
+
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    const staff = data.staffUsers.find(
-      (s) =>
-        (s.username === username.trim() || s.email === username.trim()) &&
-        s.is_active &&
-        s.role_code === 'super_admin'
-    );
-    if (!staff) {
-      setError('Invalid Super Admin username or deactivated account.');
+    if (!username.trim() || !password) {
+      setError('Enter your Kuiky username/email/phone and password.');
       return;
     }
-    login(staff);
+    setLoading(true);
+    setError('');
+    try {
+      const res = await loginApi(username, password);
+      if (!res.accessToken) {
+        setError('Login succeeded but server did not return a JWT access token.');
+        setLoading(false);
+        return;
+      }
+      login(res.user, res.accessToken, res.refreshToken);
+      refreshLiveData();
+      navigate('/crm/dashboard', { replace: true });
+    } catch (err) {
+      setError(`Backend login failed: ${extractApiError(err, 'Invalid credentials')}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const enterPreview = () => {
+    const fallback = data.staffUsers[0] || {
+      id: 1,
+      username: 'admin.kuiky',
+      full_name: 'Arjun Menon',
+      email: 'arjun@kuiky.in',
+      role_code: 'super_admin',
+    };
+    login(fallback);
     navigate('/crm/dashboard', { replace: true });
   };
 
@@ -42,17 +67,17 @@ export default function CrmLoginPage() {
             One unified console for retail, food, finance, and operations.
           </h1>
           <p style={{ fontSize: 15, color: '#cbd5e1', lineHeight: 1.6, margin: 0 }}>
-            Isolated staff authentication, 7-role RBAC enforcement, immutable audit logging, and real-time
-            order, payout, and catalog workflows designed for <strong style={{ color: '#fff' }}>/kukiy/crm/</strong>.
+            Sign in with your live <strong style={{ color: '#fff' }}>/kukiy/login/</strong> account to obtain a
+            real Bearer JWT for protected API reads and writes.
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 20, fontSize: 12.5, color: '#94a3b8' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <ShieldCheck size={16} color="#60a5fa" /> Isolated Staff Auth Realm
+            <ShieldCheck size={16} color="#60a5fa" /> Live Django JWT Auth
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Lock size={15} color="#60a5fa" /> Customer OTP Tokens Rejected
+            <Lock size={15} color="#60a5fa" /> Super Admin Console
           </span>
         </div>
       </div>
@@ -62,12 +87,12 @@ export default function CrmLoginPage() {
           <img src={kuikyLogoLight} alt="Kuiky" style={{ height: 40, width: 'auto', marginBottom: 18, display: 'block' }} />
           <h2 style={{ margin: '0 0 4px', fontSize: 22, color: '#0f172a' }}>Super Admin Sign In</h2>
           <p style={{ margin: '0 0 22px', fontSize: 13.5, color: '#64748b' }}>
-            Static preview mode — use any staff username below or click a role card.
+            Authenticates directly against <code>POST /kukiy/login/</code>.
           </p>
 
           <form onSubmit={handleSubmit}>
             <div className="crm-field">
-              <label>Staff Username or Email</label>
+              <label>Username, Email, or Mobile Number</label>
               <input
                 className="crm-input"
                 value={username}
@@ -75,7 +100,8 @@ export default function CrmLoginPage() {
                   setUsername(e.target.value);
                   setError('');
                 }}
-                placeholder="admin.kuiky"
+                placeholder="e.g., seller1@gmail.com or 10-digit phone"
+                autoComplete="username"
               />
             </div>
             <div className="crm-field">
@@ -84,18 +110,38 @@ export default function CrmLoginPage() {
                 className="crm-input"
                 type="password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setError('');
+                }}
+                autoComplete="current-password"
               />
             </div>
             {error && (
-              <div style={{ background: '#fee2e2', color: '#991b1b', fontSize: 12.5, padding: '8px 10px', borderRadius: 8, marginBottom: 12 }}>
+              <div style={{ background: '#fee2e2', color: '#991b1b', fontSize: 12.5, padding: '9px 11px', borderRadius: 8, marginBottom: 12 }}>
                 {error}
               </div>
             )}
-            <button type="submit" className="crm-btn crm-btn-primary" style={{ width: '100%', height: 42 }}>
-              Sign in as Super Admin <ArrowRight size={16} />
+            <button
+              type="submit"
+              disabled={loading}
+              className="crm-btn crm-btn-primary"
+              style={{ width: '100%', height: 42 }}
+            >
+              {loading ? 'Signing in…' : 'Sign in with Kuiky API'} <ArrowRight size={16} />
             </button>
           </form>
+
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #e2e8f0', textAlign: 'center' }}>
+            <button
+              type="button"
+              className="crm-btn crm-btn-ghost crm-btn-sm"
+              style={{ width: '100%' }}
+              onClick={enterPreview}
+            >
+              Continue in Read-Only Preview (no JWT)
+            </button>
+          </div>
         </div>
       </div>
     </div>

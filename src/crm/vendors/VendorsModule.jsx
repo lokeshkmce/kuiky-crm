@@ -6,6 +6,7 @@ import StatusBadge from '../components/StatusBadge';
 import ExportMenu from '../components/ExportMenu';
 import ConfirmModal from '../components/ConfirmModal';
 import PermissionGate, { AccessDeniedCard } from '../components/PermissionGate';
+import NgrokImage, { openProtectedMedia } from '../components/NgrokImage';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useToast } from '../context/ToastContext';
@@ -61,7 +62,7 @@ export function VendorsListPage({ mode = 'seller', approvalsOnly = false }) {
       render: (p) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           {p.shop_image ? (
-            <img src={p.shop_image} alt={p.shop_name} className="crm-thumb" loading="lazy" />
+            <NgrokImage src={p.shop_image} alt={p.shop_name} className="crm-thumb" fallbackText={p.shop_name} />
           ) : (
             <span className="crm-avatar">{(p.shop_name || 'K')[0].toUpperCase()}</span>
           )}
@@ -258,9 +259,14 @@ export function VendorDetailPage({ mode = 'seller' }) {
               <span className="crm-kv-label">ID Proof</span>
               <span className="crm-kv-val">
                 {vendor.id_proof_url ? (
-                  <a href={vendor.id_proof_url} target="_blank" rel="noreferrer" className="crm-link">
+                  <button
+                    type="button"
+                    className="crm-btn crm-btn-ghost crm-btn-sm"
+                    style={{ padding: 0, height: 'auto', color: '#2563eb' }}
+                    onClick={() => openProtectedMedia(vendor.id_proof_url)}
+                  >
                     View {vendor.id_proof_type || 'Document'}
-                  </a>
+                  </button>
                 ) : (
                   vendor.gst_number
                 )}
@@ -298,9 +304,13 @@ export function VendorDetailPage({ mode = 'seller' }) {
               <button
                 className={`crm-switch ${vendor.is_active ? 'on' : ''}`}
                 disabled={!can(isFood ? 'restaurants.write' : 'sellers.write')}
-                onClick={() => {
-                  updateVendorFlags(vendor.id, { is_active: !vendor.is_active });
-                  showToast(`${vendor.shop_name} ${!vendor.is_active ? 'activated' : 'deactivated'}.`, 'success');
+                onClick={async () => {
+                  const res = await updateVendorFlags(vendor.id, { is_active: !vendor.is_active });
+                  if (res?.ok) {
+                    showToast(`${vendor.shop_name} ${!vendor.is_active ? 'activated' : 'deactivated'} on backend.`, 'success');
+                  } else {
+                    showToast(`Update rejected by backend: ${res?.error || 'Error'}`, 'danger');
+                  }
                 }}
               >
                 <span className="crm-switch-knob" />
@@ -316,9 +326,13 @@ export function VendorDetailPage({ mode = 'seller' }) {
                 <button
                   className={`crm-switch ${vendor.delivers_orders ? 'on' : ''}`}
                   disabled={!can('restaurants.write')}
-                  onClick={() => {
-                    updateVendorFlags(vendor.id, { delivers_orders: !vendor.delivers_orders });
-                    showToast(`Delivery toggled ${!vendor.delivers_orders ? 'ON' : 'OFF'}.`, 'success');
+                  onClick={async () => {
+                    const res = await updateVendorFlags(vendor.id, { delivers_orders: !vendor.delivers_orders });
+                    if (res?.ok) {
+                      showToast(`Delivery toggled ${!vendor.delivers_orders ? 'ON' : 'OFF'} on backend.`, 'success');
+                    } else {
+                      showToast(`Update rejected by backend: ${res?.error || 'Error'}`, 'danger');
+                    }
                   }}
                 >
                   <span className="crm-switch-knob" />
@@ -409,9 +423,13 @@ export function VendorDetailPage({ mode = 'seller' }) {
         confirmLabel={actionModal === 'approve' ? 'Approve Vendor' : actionModal === 'suspend' ? 'Suspend' : 'Reject'}
         confirmVariant={actionModal === 'approve' ? 'success' : 'danger'}
         requireReason={actionModal !== 'approve'}
-        onConfirm={(reason) => {
-          updateVendorApproval(vendor.id, actionModal, reason);
-          showToast(`${vendor.shop_name} marked as ${actionModal}.`, actionModal === 'approve' ? 'success' : 'danger');
+        onConfirm={async (reason) => {
+          const res = await updateVendorApproval(vendor.id, actionModal, reason);
+          if (res?.ok) {
+            showToast(`${vendor.shop_name} marked as ${actionModal} on backend.`, actionModal === 'approve' ? 'success' : 'danger');
+          } else {
+            showToast(`Action rejected by backend: ${res?.error || 'Error'}`, 'danger');
+          }
         }}
       />
     </div>

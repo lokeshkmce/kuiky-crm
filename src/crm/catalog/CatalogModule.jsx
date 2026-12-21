@@ -6,6 +6,7 @@ import StatusBadge from '../components/StatusBadge';
 import ExportMenu from '../components/ExportMenu';
 import ConfirmModal, { Modal } from '../components/ConfirmModal';
 import PermissionGate, { AccessDeniedCard } from '../components/PermissionGate';
+import NgrokImage, { openProtectedMedia } from '../components/NgrokImage';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useToast } from '../context/ToastContext';
@@ -61,13 +62,7 @@ export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
         const shop = data.profiles.find((p) => p.id === pr.shop_id);
         return (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {pr.image_url ? (
-              <img src={pr.image_url} alt={pr.name} className="crm-thumb" loading="lazy" />
-            ) : (
-              <span className="crm-thumb" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, color: '#64748b' }}>
-                {(pr.name || 'K')[0]}
-              </span>
-            )}
+            <NgrokImage src={pr.image_url} alt={pr.name} className="crm-thumb" fallbackText={pr.name} />
             <div>
               <Link to={`${basePath}/${pr.id}`} className="crm-link">{pr.name}</Link>
               <div style={{ fontSize: 12, color: '#64748b' }}>{shop?.shop_name || pr.shop_name || '—'} · {pr.sku_prefix}</div>
@@ -117,9 +112,13 @@ export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
         <button
           className={`crm-switch ${pr.is_active ? 'on' : ''}`}
           disabled={!can(isFood ? 'food.write' : 'products.write')}
-          onClick={() => {
-            updateProduct(pr.id, { is_active: !pr.is_active }, isFood ? 'food.toggle_availability' : 'product.toggle_active');
-            showToast(`${pr.name} marked ${!pr.is_active ? 'active' : 'hidden'}.`, 'success');
+          onClick={async () => {
+            const res = await updateProduct(pr.id, { is_active: !pr.is_active }, isFood ? 'food.toggle_availability' : 'product.toggle_active');
+            if (res?.ok) {
+              showToast(`${pr.name} updated on backend.`, 'success');
+            } else {
+              showToast(`Backend rejected update: ${res?.error || 'Error'}`, 'danger');
+            }
           }}
         >
           <span className="crm-switch-knob" />
@@ -241,7 +240,7 @@ export function CatalogDetailPage({ mode = 'product' }) {
 
       <div className="crm-page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          {product.image_url && <img src={product.image_url} alt={product.name} className="crm-thumb-lg" />}
+          {product.image_url && <NgrokImage src={product.image_url} alt={product.name} className="crm-thumb-lg" fallbackText={product.name} />}
           <div>
             <h1 className="crm-page-title">
               {product.name}
@@ -258,9 +257,10 @@ export function CatalogDetailPage({ mode = 'product' }) {
             {product.approval_status !== 'approved' && (
               <button
                 className="crm-btn crm-btn-success"
-                onClick={() => {
-                  updateProduct(product.id, { approval_status: 'approved', is_active: true, rejection_reason: null }, 'product.approve');
-                  showToast(`${product.name} approved and published.`, 'success');
+                onClick={async () => {
+                  const res = await updateProduct(product.id, { approval_status: 'approved', is_active: true, rejection_reason: null }, 'product.approve');
+                  if (res?.ok) showToast(`${product.name} approved on backend.`, 'success');
+                  else showToast(`Backend rejected approval: ${res?.error || 'Error'}`, 'danger');
                 }}
               >
                 <CheckCircle2 size={15} /> Approve
@@ -338,14 +338,18 @@ export function CatalogDetailPage({ mode = 'product' }) {
                       <button
                         disabled={!canWrite || !edits[v.id]}
                         className="crm-btn crm-btn-primary crm-btn-sm"
-                        onClick={() => {
-                          updateVariation(product.id, v.id, draft);
-                          setEdits((prev) => {
-                            const copy = { ...prev };
-                            delete copy[v.id];
-                            return copy;
-                          });
-                          showToast(`Saved ${v.label} stock/pricing.`, 'success');
+                        onClick={async () => {
+                          const res = await updateVariation(product.id, v.id, draft);
+                          if (res?.ok) {
+                            setEdits((prev) => {
+                              const copy = { ...prev };
+                              delete copy[v.id];
+                              return copy;
+                            });
+                            showToast(`Saved ${v.label} on backend.`, 'success');
+                          } else {
+                            showToast(`Save failed on backend: ${res?.error || 'Error'}`, 'danger');
+                          }
                         }}
                       >
                         <Save size={13} /> Save
@@ -367,9 +371,14 @@ export function CatalogDetailPage({ mode = 'product' }) {
             {gallery.length > 0 && (
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: reviews.length ? 14 : 0 }}>
                 {gallery.map((img) => (
-                  <a key={img.id} href={img.url} target="_blank" rel="noreferrer">
-                    <img src={img.url} alt="" style={{ width: 88, height: 88, objectFit: 'cover', borderRadius: 10, border: '1px solid #e2e8f0' }} />
-                  </a>
+                  <button
+                    key={img.id}
+                    type="button"
+                    onClick={() => openProtectedMedia(img.url)}
+                    style={{ border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
+                  >
+                    <NgrokImage src={img.url} alt="" style={{ width: 88, height: 88, objectFit: 'cover', borderRadius: 10, border: '1px solid #e2e8f0' }} />
+                  </button>
                 ))}
               </div>
             )}
@@ -393,9 +402,10 @@ export function CatalogDetailPage({ mode = 'product' }) {
         description="Rejected items are hidden from the storefront until the vendor updates and resubmits."
         confirmLabel="Reject Item"
         requireReason
-        onConfirm={(reason) => {
-          updateProduct(product.id, { approval_status: 'rejected', is_active: false, rejection_reason: reason }, 'product.reject');
-          showToast(`${product.name} rejected.`, 'danger');
+        onConfirm={async (reason) => {
+          const res = await updateProduct(product.id, { approval_status: 'rejected', is_active: false, rejection_reason: reason }, 'product.reject');
+          if (res?.ok) showToast(`${product.name} rejected on backend.`, 'danger');
+          else showToast(`Backend rejected update: ${res?.error || 'Error'}`, 'danger');
         }}
       />
     </div>

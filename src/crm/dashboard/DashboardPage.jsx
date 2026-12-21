@@ -27,11 +27,13 @@ import {
 import KpiCard from '../components/KpiCard';
 import StatusBadge from '../components/StatusBadge';
 import { useCrmStore } from '../context/CrmStoreContext';
+import { useCrmAuth } from '../context/CrmAuthContext';
 import { isFoodCategory } from '../services/kuikyApi';
 import { formatINR, formatDateTime } from '../utils/format';
 
 export default function DashboardPage() {
   const { data, counts, liveStatus, refreshLiveData } = useCrmStore();
+  const { isRealJwt } = useCrmAuth();
   const [range, setRange] = useState('12d');
 
   const kpis = useMemo(() => {
@@ -142,9 +144,16 @@ export default function DashboardPage() {
             )}
           </span>
         </div>
-        <button className="crm-btn crm-btn-secondary crm-btn-sm" onClick={refreshLiveData}>
-          Refresh Live Data
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {!isRealJwt && (
+            <Link to="/crm/login" className="crm-btn crm-btn-primary crm-btn-sm">
+              Sign in for JWT
+            </Link>
+          )}
+          <button className="crm-btn crm-btn-secondary crm-btn-sm" onClick={refreshLiveData}>
+            Refresh Live Data
+          </button>
+        </div>
       </div>
 
       {/* Row 1 KPIs: Business Overview */}

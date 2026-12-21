@@ -226,17 +226,23 @@ export function CrmStoreProvider({ children }) {
     [appendAudit]
   );
 
-  // Vendors (Sellers & Restaurants share Profile) — tries real PATCH first!
+  // Vendors (Sellers & Restaurants share Profile) — real PATCH with rollback on failure
   const updateVendorApproval = useCallback(
-    (profileId, action, reason = null) => {
+    async (profileId, action, reason = null) => {
       const approval_status = action === 'approve' ? 'approved' : action === 'suspend' ? 'suspended' : 'rejected';
       const is_verified = action === 'approve';
       const is_open = action === 'approve';
+      const previous = data.profiles.find((p) => p.id === profileId);
+      if (!previous) return { ok: false, error: 'Vendor profile not found.' };
 
-      setData((prev) => {
-        const target = prev.profiles.find((p) => p.id === profileId);
-        if (!target) return prev;
-        return {
+      try {
+        await patchProfileApi(profileId, {
+          approval_status,
+          is_verified,
+          is_open,
+          rejection_reason: is_verified ? null : reason,
+        });
+        setData((prev) => ({
           ...prev,
           profiles: prev.profiles.map((p) =>
             p.id === profileId
@@ -245,25 +251,19 @@ export function CrmStoreProvider({ children }) {
           ),
           auditLogs: appendAudit(
             prev,
-            `${target.is_food ? 'restaurant' : 'seller'}.${action}`,
+            `${previous.is_food ? 'restaurant' : 'seller'}.${action}`,
             'Profile',
             profileId,
-            { approval_status: target.approval_status, is_verified: target.is_verified },
+            { approval_status: previous.approval_status, is_verified: previous.is_verified },
             { approval_status, is_verified, reason }
           ),
-        };
-      });
-
-      patchProfileApi(profileId, {
-        approval_status,
-        is_verified,
-        is_open,
-        rejection_reason: is_verified ? null : reason,
-      }).catch(() => {
-        // Backend profiles/<pk>/ requires auth JWT — local state & audit log still reflect preview change
-      });
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to update vendor approval on backend.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.profiles]
   );
 
   const updateVendorCommission = useCallback(
@@ -290,41 +290,50 @@ export function CrmStoreProvider({ children }) {
   );
 
   const updateVendorFlags = useCallback(
-    (profileId, patch) => {
-      setData((prev) => {
-        const target = prev.profiles.find((p) => p.id === profileId);
-        if (!target) return prev;
-        return {
+    async (profileId, patch) => {
+      const previous = data.profiles.find((p) => p.id === profileId);
+      if (!previous) return { ok: false, error: 'Vendor profile not found.' };
+      const apiPatch = {};
+      if ('is_active' in patch) apiPatch.is_open = patch.is_active;
+      if ('delivers_orders' in patch) apiPatch.delivers_orders = patch.delivers_orders;
+
+      try {
+        if (Object.keys(apiPatch).length) {
+          await patchProfileApi(profileId, apiPatch);
+        }
+        setData((prev) => ({
           ...prev,
           profiles: prev.profiles.map((p) => (p.id === profileId ? { ...p, ...patch } : p)),
           auditLogs: appendAudit(
             prev,
-            target.is_food ? 'restaurant.update_status' : 'seller.update_status',
+            previous.is_food ? 'restaurant.update_status' : 'seller.update_status',
             'Profile',
             profileId,
-            { is_active: target.is_active, delivers_orders: target.delivers_orders },
+            { is_active: previous.is_active, delivers_orders: previous.delivers_orders },
             patch
           ),
-        };
-      });
-
-      const apiPatch = {};
-      if ('is_active' in patch) apiPatch.is_open = patch.is_active;
-      if ('delivers_orders' in patch) apiPatch.delivers_orders = patch.delivers_orders;
-      if (Object.keys(apiPatch).length) {
-        patchProfileApi(profileId, apiPatch).catch(() => {});
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to update vendor status on backend.') };
       }
     },
-    [appendAudit]
+    [appendAudit, data.profiles]
   );
 
-  // Products & Food — synced directly with live PATCH /kukiy/products/<id>/
+  // Products & Food — synced directly with live PATCH /kukiy/products/<id>/ (no silent swallows)
   const updateProduct = useCallback(
-    (productId, patch, action = 'product.update') => {
-      setData((prev) => {
-        const target = prev.products.find((p) => p.id === productId);
-        if (!target) return prev;
-        return {
+    async (productId, patch, action = 'product.update') => {
+      const previous = data.products.find((p) => p.id === productId);
+      if (!previous) return { ok: false, error: 'Product not found.' };
+
+      try {
+        const apiPatch = {};
+        if ('is_active' in patch) apiPatch.is_active = patch.is_active;
+        if (Object.keys(apiPatch).length) {
+          await patchProductApi(productId, apiPatch);
+        }
+        setData((prev) => ({
           ...prev,
           products: prev.products.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
           auditLogs: appendAudit(
@@ -332,26 +341,29 @@ export function CrmStoreProvider({ children }) {
             action,
             'Product',
             productId,
-            { is_active: target.is_active, approval_status: target.approval_status },
+            { is_active: previous.is_active, approval_status: previous.approval_status },
             patch
           ),
-        };
-      });
-
-      if ('is_active' in patch) {
-        patchProductApi(productId, { is_active: patch.is_active }).catch(() => {});
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to update product on backend.') };
       }
     },
-    [appendAudit]
+    [appendAudit, data.products]
   );
 
   const updateVariation = useCallback(
-    (productId, variationId, patch) => {
-      setData((prev) => {
-        const targetProd = prev.products.find((p) => p.id === productId);
-        if (!targetProd) return prev;
-        const targetVar = targetProd.variations.find((v) => v.id === variationId);
-        return {
+    async (productId, variationId, patch) => {
+      const previousProd = data.products.find((p) => p.id === productId);
+      if (!previousProd) return { ok: false, error: 'Product not found.' };
+      const previousVar = previousProd.variations.find((v) => v.id === variationId);
+
+      try {
+        if (!previousVar?.synthetic) {
+          await patchVariationApi(variationId, patch);
+        }
+        setData((prev) => ({
           ...prev,
           products: prev.products.map((p) =>
             p.id !== productId
@@ -366,15 +378,16 @@ export function CrmStoreProvider({ children }) {
             'variation.update',
             'ProductVariation',
             variationId,
-            targetVar ? { stock: targetVar.stock, price: targetVar.price, offer_price: targetVar.offer_price } : null,
+            previousVar ? { stock: previousVar.stock, price: previousVar.price, offer_price: previousVar.offer_price } : null,
             patch
           ),
-        };
-      });
-
-      patchVariationApi(variationId, patch).catch(() => {});
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to update variation on backend.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.products]
   );
 
   const addCategory = useCallback(
