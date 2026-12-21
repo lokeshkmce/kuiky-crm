@@ -92,8 +92,8 @@ export function OrdersListPage() {
 
       <div className="crm-card">
         <div className="crm-filter-bar">
-          <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 320 }}>
-            <Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#94a3b8' }} />
+          <div className="crm-filter-search">
+            <Search size={15} style={{ position: 'absolute', left: 11, top: 12, color: '#94a3b8' }} />
             <input
               className="crm-input"
               style={{ width: '100%', paddingLeft: 34 }}
@@ -207,7 +207,7 @@ export function OrderDetailPage() {
                 </tbody>
               </table>
             </div>
-            <div style={{ padding: '14px 20px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 320, marginLeft: 'auto', width: '100%', fontSize: 13 }}>
+            <div className="crm-order-summary">
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Subtotal</span><span className="crm-num">{formatINR(order.subtotal_amount)}</span></div>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#059669' }}>
                 <span>Discount {order.coupon_code ? `(${order.coupon_code})` : ''}</span>

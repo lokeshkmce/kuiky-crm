@@ -150,8 +150,8 @@ export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
 
       <div className="crm-card">
         <div className="crm-filter-bar">
-          <div style={{ position: 'relative', flex: '1 1 220px', maxWidth: 300 }}>
-            <Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#94a3b8' }} />
+          <div className="crm-filter-search">
+            <Search size={15} style={{ position: 'absolute', left: 11, top: 12, color: '#94a3b8' }} />
             <input
               className="crm-input"
               style={{ width: '100%', paddingLeft: 34 }}

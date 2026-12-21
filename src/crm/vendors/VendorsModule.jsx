@@ -125,8 +125,8 @@ export function VendorsListPage({ mode = 'seller', approvalsOnly = false }) {
 
       <div className="crm-card">
         <div className="crm-filter-bar">
-          <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 320 }}>
-            <Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#94a3b8' }} />
+          <div className="crm-filter-search">
+            <Search size={15} style={{ position: 'absolute', left: 11, top: 12, color: '#94a3b8' }} />
             <input
               className="crm-input"
               style={{ width: '100%', paddingLeft: 34 }}
@@ -259,7 +259,7 @@ export function VendorDetailPage({ mode = 'seller' }) {
         <div className="crm-card">
           <div className="crm-card-header"><h2 className="crm-card-title">Operations & Commission</h2></div>
           <div className="crm-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+            <div className="crm-mini-stats">
               <div style={{ background: '#f8fafc', padding: 12, borderRadius: 10 }}>
                 <div style={{ fontSize: 11.5, color: '#64748b' }}>Total Sales</div>
                 <div className="crm-num" style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(sales)}</div>
