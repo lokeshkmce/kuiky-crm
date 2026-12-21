@@ -462,9 +462,10 @@ export function CategoriesPage() {
                       <button
                         className={`crm-switch ${c.is_active ? 'on' : ''}`}
                         disabled={!can('categories.write')}
-                        onClick={() => {
-                          toggleCategory(c.id);
-                          showToast(`${c.name} toggled.`, 'success');
+                        onClick={async () => {
+                          const res = await toggleCategory(c.id);
+                          if (res?.ok) showToast(`${c.name} updated on backend.`, 'success');
+                          else showToast(`Backend rejected toggle: ${res?.error || 'Error'}`, 'danger');
                         }}
                       >
                         <span className="crm-switch-knob" />
@@ -505,12 +506,16 @@ export function CategoriesPage() {
             <button className="crm-btn crm-btn-secondary" onClick={() => setCatOpen(false)}>Cancel</button>
             <button
               className="crm-btn crm-btn-primary"
-              onClick={() => {
+              onClick={async () => {
                 if (!catForm.name.trim()) return;
-                addCategory(catForm);
-                setCatForm({ name: '', type: 'retail', commission_default: 10 });
-                setCatOpen(false);
-                showToast('Category created.', 'success');
+                const res = await addCategory(catForm);
+                if (res?.ok) {
+                  setCatForm({ name: '', type: 'retail', commission_default: 10 });
+                  setCatOpen(false);
+                  showToast('Category created on backend.', 'success');
+                } else {
+                  showToast(`Backend rejected category: ${res?.error || 'Error'}`, 'danger');
+                }
               }}
             >
               Create
@@ -540,12 +545,16 @@ export function CategoriesPage() {
             <button className="crm-btn crm-btn-secondary" onClick={() => setSubOpen(false)}>Cancel</button>
             <button
               className="crm-btn crm-btn-primary"
-              onClick={() => {
+              onClick={async () => {
                 if (!subForm.name.trim()) return;
-                addSubcategory({ ...subForm, category_id: Number(subForm.category_id) });
-                setSubForm({ name: '', category_id: 19 });
-                setSubOpen(false);
-                showToast('Subcategory added.', 'success');
+                const res = await addSubcategory({ ...subForm, category_id: Number(subForm.category_id) });
+                if (res?.ok) {
+                  setSubForm({ name: '', category_id: data.categories[0]?.id || 1 });
+                  setSubOpen(false);
+                  showToast('Subcategory created on backend.', 'success');
+                } else {
+                  showToast(`Backend rejected subcategory: ${res?.error || 'Error'}`, 'danger');
+                }
               }}
             >
               Create

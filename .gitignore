@@ -10,9 +10,11 @@ dist-ssr/
 .env.local
 .env.*.local
 
-# Archives (do not commit source zip bundles)
+# Archives & binaries (do not commit large source bundles)
 *.zip
+*.apk
 Kuiky-web.zip
+app-release.apk
 
 # Logs & OS files
 *.log

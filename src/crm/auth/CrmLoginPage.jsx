@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Lock, ArrowRight } from 'lucide-react';
+import { useNavigate, Link } from 'react-router-dom';
+import { ShieldCheck, Lock, ArrowRight, Shield, Store } from 'lucide-react';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { loginApi } from '../services/kuikyApi';
@@ -67,7 +67,7 @@ export default function CrmLoginPage() {
             One unified console for retail, food, finance, and operations.
           </h1>
           <p style={{ fontSize: 15, color: '#cbd5e1', lineHeight: 1.6, margin: 0 }}>
-            Sign in with your live <strong style={{ color: '#fff' }}>/kukiy/login/</strong> account to obtain a
+            Sign in with your live <strong style={{ color: '#fff' }}>/kukiy/m/auth/login/</strong> account to obtain a
             real Bearer JWT for protected API reads and writes.
           </p>
         </div>
@@ -85,10 +85,7 @@ export default function CrmLoginPage() {
       <div className="crm-login-panel">
         <div className="crm-login-card">
           <img src={kuikyLogoLight} alt="Kuiky" style={{ height: 40, width: 'auto', marginBottom: 18, display: 'block' }} />
-          <h2 style={{ margin: '0 0 4px', fontSize: 22, color: '#0f172a' }}>Super Admin Sign In</h2>
-          <p style={{ margin: '0 0 22px', fontSize: 13.5, color: '#64748b' }}>
-            Authenticates directly against <code>POST /kukiy/login/</code>.
-          </p>
+          <h2 style={{ margin: '0 0 22px', fontSize: 25, color: '#0f172a' }}>Super Admin Sign In</h2>
 
           <form onSubmit={handleSubmit}>
             <div className="crm-field">
@@ -125,22 +122,21 @@ export default function CrmLoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="crm-btn crm-btn-primary"
-              style={{ width: '100%', height: 42 }}
+              className="crm-btn crm-btn-primary crm-login-submit"
             >
-              {loading ? 'Signing in…' : 'Sign in with Kuiky API'} <ArrowRight size={16} />
+              {loading ? 'Signing in…' : 'Sign in with Kuiky API'} <ArrowRight size={17} />
             </button>
           </form>
 
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid #e2e8f0', textAlign: 'center' }}>
-            <button
-              type="button"
-              className="crm-btn crm-btn-ghost crm-btn-sm"
-              style={{ width: '100%' }}
-              onClick={enterPreview}
-            >
-              Continue in Read-Only Preview (no JWT)
-            </button>
+          <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid #e2e8f0', textAlign: 'center' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <Link to="/admin/login" className="crm-btn crm-btn-secondary crm-btn-sm">
+                <Shield size={13} color="#2563eb" /> Admin Login
+              </Link>
+              <Link to="/seller/login" className="crm-btn crm-btn-secondary crm-btn-sm">
+                <Store size={13} color="#059669" /> Seller Login
+              </Link>
+            </div>
           </div>
         </div>
       </div>

@@ -2,6 +2,15 @@ import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 
 const CrmRoutes = lazy(() => import('./crm/CrmRoutes.jsx'));
+const AdminPortalApp = lazy(() =>
+  import('./portals/PortalsRoot.jsx').then((m) => ({ default: m.AdminPortalApp }))
+);
+const SellerPortalApp = lazy(() =>
+  import('./portals/PortalsRoot.jsx').then((m) => ({ default: m.SellerPortalApp }))
+);
+const PortalsLanding = lazy(() =>
+  import('./portals/PortalsRoot.jsx').then((m) => ({ default: m.PortalsLanding }))
+);
 
 export default function App() {
   return (
@@ -26,6 +35,9 @@ export default function App() {
       }
     >
       <Routes>
+        <Route path="/portals" element={<PortalsLanding />} />
+        <Route path="/admin/*" element={<AdminPortalApp />} />
+        <Route path="/seller/*" element={<SellerPortalApp />} />
         <Route path="/crm/*" element={<CrmRoutes />} />
         <Route path="/" element={<Navigate to="/crm/dashboard" replace />} />
         <Route path="*" element={<Navigate to="/crm/dashboard" replace />} />

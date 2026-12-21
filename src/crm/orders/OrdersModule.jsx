@@ -50,12 +50,12 @@ export function OrdersListPage() {
     {
       key: 'customer',
       label: 'Customer',
-      render: (o) => data.customers.find((c) => c.id === o.customer_id)?.name || '—',
+      render: (o) => data.customers.find((c) => c.id === o.customer_id)?.name || o.customer_name || 'Marketplace Customer',
     },
     {
       key: 'shop',
       label: 'Seller / Restaurant',
-      render: (o) => data.profiles.find((p) => p.id === o.shop_id)?.shop_name || '—',
+      render: (o) => data.profiles.find((p) => p.id === o.shop_id)?.shop_name || o.shop_name || '—',
     },
     { key: 'order_type', label: 'Type', render: (o) => <StatusBadge status={o.order_type} dot={false} /> },
     {
@@ -301,11 +301,15 @@ export function OrderDetailPage() {
                   className="crm-btn crm-btn-primary"
                   style={{ width: '100%' }}
                   disabled={!nextStatus}
-                  onClick={() => {
-                    updateOrderStatus(order.id, nextStatus, statusNote);
-                    setNextStatus('');
-                    setStatusNote('');
-                    showToast(`Order ${order.id} updated to ${nextStatus}.`, 'success');
+                  onClick={async () => {
+                    const res = await updateOrderStatus(order.id, nextStatus, statusNote);
+                    if (res?.ok) {
+                      setNextStatus('');
+                      setStatusNote('');
+                      showToast(`Order ${order.id} updated to ${nextStatus} on backend.`, 'success');
+                    } else {
+                      showToast(`Backend rejected update: ${res?.error || 'Error'}`, 'danger');
+                    }
                   }}
                 >
                   Apply Status Update
@@ -362,9 +366,13 @@ export function OrderDetailPage() {
             </label>
           )
         }
-        onConfirm={(reason) => {
-          cancelOrder(order.id, reason, createRefund);
-          showToast(`Order ${order.id} cancelled.`, 'danger');
+        onConfirm={async (reason) => {
+          const res = await cancelOrder(order.id, reason, createRefund);
+          if (res?.ok) {
+            showToast(`Order ${order.id} cancelled on backend.`, 'danger');
+          } else {
+            showToast(`Backend rejected cancel: ${res?.error || 'Error'}`, 'danger');
+          }
         }}
       />
     </div>

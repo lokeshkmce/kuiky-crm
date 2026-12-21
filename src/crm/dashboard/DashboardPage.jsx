@@ -480,9 +480,9 @@ export default function DashboardPage() {
                         {o.id}
                       </Link>
                     </td>
-                    <td>{cust?.name || '—'}</td>
+                    <td>{cust?.name || o.customer_name || 'Marketplace Customer'}</td>
                     <td><StatusBadge status={o.order_type} dot={false} /></td>
-                    <td>{shop?.shop_name || '—'}</td>
+                    <td>{shop?.shop_name || o.shop_name || '—'}</td>
                     <td className="crm-num" style={{ fontWeight: 600 }}>{formatINR(o.total_amount)}</td>
                     <td><StatusBadge status={o.payment_status} /></td>
                     <td><StatusBadge status={o.status} /></td>

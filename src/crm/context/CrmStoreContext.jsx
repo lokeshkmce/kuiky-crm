@@ -9,6 +9,11 @@ import {
   patchProductApi,
   patchVariationApi,
   patchProfileApi,
+  updateOrderStatusApi,
+  cancelOrderApi,
+  createCategoryApi,
+  toggleCategoryApi,
+  createSubcategoryApi,
 } from '../services/kuikyApi';
 
 const STORAGE_KEY = 'kuiky_crm_live_meta_v1';
@@ -148,6 +153,9 @@ export function CrmStoreProvider({ children }) {
             subcategories: res.subcategories,
             profiles: res.profiles,
             products: res.products,
+            customers: res.customers || [],
+            orders: res.orders || [],
+            salesTrend: res.salesTrend || [],
             banners: res.banners,
             notifications: alerts,
           };
@@ -391,64 +399,94 @@ export function CrmStoreProvider({ children }) {
   );
 
   const addCategory = useCallback(
-    (payload) => {
-      setData((prev) => {
-        const nextId = Math.max(0, ...prev.categories.map((c) => c.id)) + 1;
-        const next = { id: nextId, is_active: true, ...payload };
-        return {
+    async (payload) => {
+      try {
+        const created = await createCategoryApi({ name: payload.name, is_active: true });
+        const next = {
+          id: created?.id ?? Math.max(0, ...data.categories.map((c) => c.id)) + 1,
+          name: created?.name || payload.name,
+          type: isFoodCategory(created?.id, created?.name || payload.name) ? 'food' : payload.type || 'retail',
+          is_active: created?.is_active !== false,
+          commission_default: payload.commission_default ?? 10,
+        };
+        setData((prev) => ({
           ...prev,
           categories: [...prev.categories, next],
-          auditLogs: appendAudit(prev, 'category.create', 'Category', nextId, null, next),
-        };
-      });
+          auditLogs: appendAudit(prev, 'category.create', 'Category', next.id, null, next),
+        }));
+        return { ok: true, data: next };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Backend rejected category creation.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.categories]
   );
 
   const toggleCategory = useCallback(
-    (categoryId) => {
-      setData((prev) => {
-        const target = prev.categories.find((c) => c.id === categoryId);
-        if (!target) return prev;
-        return {
+    async (categoryId) => {
+      const target = data.categories.find((c) => c.id === categoryId);
+      if (!target) return { ok: false, error: 'Category not found.' };
+      const nextActive = !target.is_active;
+      try {
+        await toggleCategoryApi(categoryId, nextActive);
+        setData((prev) => ({
           ...prev,
-          categories: prev.categories.map((c) => (c.id === categoryId ? { ...c, is_active: !c.is_active } : c)),
+          categories: prev.categories.map((c) => (c.id === categoryId ? { ...c, is_active: nextActive } : c)),
           auditLogs: appendAudit(
             prev,
             'category.toggle',
             'Category',
             categoryId,
             { is_active: target.is_active },
-            { is_active: !target.is_active }
+            { is_active: nextActive }
           ),
-        };
-      });
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Backend rejected category toggle.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.categories]
   );
 
   const addSubcategory = useCallback(
-    (payload) => {
-      setData((prev) => {
-        const nextId = Math.max(0, ...prev.subcategories.map((s) => s.id)) + 1;
-        const next = { id: nextId, is_active: true, ...payload };
-        return {
+    async (payload) => {
+      try {
+        const created = await createSubcategoryApi({
+          name: payload.name,
+          category: payload.category_id,
+          category_id: payload.category_id,
+          is_active: true,
+        });
+        const next = {
+          id: created?.id ?? Math.max(0, ...data.subcategories.map((s) => s.id)) + 1,
+          name: created?.name || payload.name,
+          category_id: payload.category_id,
+          is_active: created?.is_active !== false,
+        };
+        setData((prev) => ({
           ...prev,
           subcategories: [...prev.subcategories, next],
-          auditLogs: appendAudit(prev, 'subcategory.create', 'Subcategory', nextId, null, next),
-        };
-      });
+          auditLogs: appendAudit(prev, 'subcategory.create', 'Subcategory', next.id, null, next),
+        }));
+        return { ok: true, data: next };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Backend rejected subcategory creation.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.subcategories]
   );
 
-  // Orders & Delivery
+  // Orders & Delivery — wired to real Django status/cancel endpoints
   const updateOrderStatus = useCallback(
-    (orderId, status, note = '') => {
-      setData((prev) => {
-        const target = prev.orders.find((o) => o.id === orderId);
-        if (!target) return prev;
-        return {
+    async (orderId, status, note = '') => {
+      const target = data.orders.find((o) => o.id === orderId);
+      if (!target) return { ok: false, error: 'Order not found.' };
+      try {
+        if (target.numeric_id != null) {
+          await updateOrderStatusApi(target.numeric_id, status);
+        }
+        setData((prev) => ({
           ...prev,
           orders: prev.orders.map((o) =>
             o.id !== orderId
@@ -463,18 +501,24 @@ export function CrmStoreProvider({ children }) {
                 }
           ),
           auditLogs: appendAudit(prev, 'order.update_status', 'Order', orderId, { status: target.status }, { status, note }),
-        };
-      });
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to update order status on backend.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.orders]
   );
 
   const cancelOrder = useCallback(
-    (orderId, reason, createRefund = false) => {
-      setData((prev) => {
-        const target = prev.orders.find((o) => o.id === orderId);
-        if (!target) return prev;
-        return {
+    async (orderId, reason, createRefund = false) => {
+      const target = data.orders.find((o) => o.id === orderId);
+      if (!target) return { ok: false, error: 'Order not found.' };
+      try {
+        if (target.numeric_id != null) {
+          await cancelOrderApi(target.numeric_id, reason);
+        }
+        setData((prev) => ({
           ...prev,
           orders: prev.orders.map((o) =>
             o.id !== orderId
@@ -487,10 +531,13 @@ export function CrmStoreProvider({ children }) {
                 }
           ),
           auditLogs: appendAudit(prev, 'order.cancel', 'Order', orderId, { status: target.status }, { status: 'cancelled', reason, createRefund }),
-        };
-      });
+        }));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: extractApiError(err, 'Failed to cancel order on backend.') };
+      }
     },
-    [appendAudit]
+    [appendAudit, data.orders]
   );
 
   const assignDeliveryPartner = useCallback(() => {}, []);

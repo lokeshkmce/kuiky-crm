@@ -366,14 +366,14 @@ export function VendorDetailPage({ mode = 'seller' }) {
                       if (!commInput) return;
                       updateVendorCommission(vendor.id, Number(commInput));
                       setCommInput('');
-                      showToast(`Updated commission to ${commInput}%`, 'success');
+                      showToast(`Commission set to ${commInput}% (local only — no backend commission API yet).`, 'info');
                     }}
                   >
                     Update
                   </button>
                 </div>
                 <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 4 }}>
-                  Current rate: <strong>{vendor.commission_rate}%</strong>
+                  Current rate: <strong>{vendor.commission_rate}%</strong> · <em>Local only until backend adds commission field</em>
                 </div>
               </div>
             </PermissionGate>

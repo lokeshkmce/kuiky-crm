@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Bell, Menu, LogOut, Shield, ChevronDown, CheckCheck, RefreshCw } from 'lucide-react';
+import { Search, Bell, Menu, LogOut, Shield, Store, LayoutGrid, ChevronDown, CheckCheck, RefreshCw } from 'lucide-react';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useToast } from '../context/ToastContext';
@@ -245,7 +245,30 @@ export default function CrmTopbar({ onOpenMobile }) {
                   <Shield size={11} /> Super Admin
                 </span>
               </div>
-              <div style={{ padding: 6 }}>
+              <div style={{ borderTop: '1px solid #e2e8f0', padding: '6px 0' }}>
+                <div style={{ padding: '4px 14px', fontSize: 10.5, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  Static Portals (APK)
+                </div>
+                <button
+                  className="crm-popover-item"
+                  onClick={() => { setProfileOpen(false); navigate('/admin/login'); }}
+                >
+                  <Shield size={15} color="#2563eb" /> Admin Portal Login
+                </button>
+                <button
+                  className="crm-popover-item"
+                  onClick={() => { setProfileOpen(false); navigate('/seller/login'); }}
+                >
+                  <Store size={15} color="#059669" /> Seller Portal Login
+                </button>
+                <button
+                  className="crm-popover-item"
+                  onClick={() => { setProfileOpen(false); navigate('/portals'); }}
+                >
+                  <LayoutGrid size={15} color="#64748b" /> Open Portal Switcher
+                </button>
+              </div>
+              <div style={{ borderTop: '1px solid #e2e8f0', padding: 6 }}>
                 <button
                   className="crm-popover-item"
                   style={{ color: '#dc2626', fontWeight: 600 }}

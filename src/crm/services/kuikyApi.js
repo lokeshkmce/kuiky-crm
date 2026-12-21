@@ -3,7 +3,7 @@ import { KUIKY_ENDPOINTS } from './endpoints';
 
 /**
  * Determine whether a category / profile / product belongs to Food / Restaurants.
- * Handles both live backend IDs (1 = Products, 2 = Restaurant) and any future names.
+ * Handles live backend IDs (1 = Products, 2 = Restaurant) and any future names.
  */
 export function isFoodCategory(categoryId, categoryName = '') {
   const name = String(categoryName || '').toLowerCase();
@@ -31,6 +31,13 @@ function formatTime12(timeStr) {
   const suffix = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${h12}:${mStr || '00'} ${suffix}`;
+}
+
+function formatShortDate(dateStr) {
+  if (!dateStr) return 'Unknown';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
 }
 
 export function mapCategories(rawCategories, rawSubcategories, rawProfiles, rawProducts) {
@@ -122,7 +129,7 @@ export function mapProfiles(rawProfiles) {
       category_id: p.category,
       category_name: catName || (food ? 'Restaurant' : 'Products'),
       is_food: food,
-      gst_number: p.id_proof_type ? `${p.id_proof_type}` : 'Not provided',
+      gst_number: p.id_proof_type || 'Not provided',
       id_proof_type: p.id_proof_type || null,
       id_proof_url: resolveMediaUrl(p.id_proof),
       shop_image: resolveMediaUrl(p.shop_image),
@@ -153,7 +160,7 @@ export function mapProfiles(rawProfiles) {
   });
 }
 
-export function mapProducts(rawProducts, rawVariations, profiles, popularIds = new Set()) {
+export function mapProducts(rawProducts, rawVariations, profiles, popularIds = new Set(), soldByProduct = new Map()) {
   const variationByProduct = new Map();
   rawVariations.forEach((v) => {
     const list = variationByProduct.get(v.product) || [];
@@ -161,13 +168,18 @@ export function mapProducts(rawProducts, rawVariations, profiles, popularIds = n
     variationByProduct.set(v.product, list);
   });
 
+  // Match by shop_name + category_id first (handles duplicate names like Luna/Nova across Products & Restaurant)
+  const shopByKey = new Map();
   const shopByName = new Map();
   profiles.forEach((p) => {
-    shopByName.set(String(p.shop_name || '').toLowerCase(), p);
+    const nameKey = String(p.shop_name || '').toLowerCase();
+    shopByKey.set(`${nameKey}::${p.category_id}`, p);
+    if (!shopByName.has(nameKey)) shopByName.set(nameKey, p);
   });
 
   return rawProducts.map((pr) => {
-    const matchedShop = shopByName.get(String(pr.shop_name || '').toLowerCase());
+    const nameKey = String(pr.shop_name || '').toLowerCase();
+    const matchedShop = shopByKey.get(`${nameKey}::${pr.category_id}`) || shopByName.get(nameKey);
     const catName = pr.category || matchedShop?.category_name || '';
     const food = isFoodCategory(pr.category_id, catName);
     const mergedVars =
@@ -221,7 +233,7 @@ export function mapProducts(rawProducts, rawVariations, profiles, popularIds = n
       approval_status: pr.is_active === false ? 'pending' : 'approved',
       is_active: pr.is_active !== false,
       low_stock_threshold: 10,
-      units_sold: 0,
+      units_sold: soldByProduct.get(pr.id) || 0,
       rating: 0,
       rejection_reason: null,
       variations: mappedVariations,
@@ -248,21 +260,117 @@ export function mapBanners(rawBanners, profiles) {
 }
 
 /**
- * Fetches all live Kuiky backend endpoints in parallel and returns normalized CRM data
- * plus detailed per-endpoint health status (so auth/500 gaps are visible and never hidden).
+ * Fetches live orders across all shopkeeper profiles via:
+ *   GET /kukiy/get-orders-by-shopkeeper/?mobile=<profile.phone>
+ * Workaround for the broken /kukiy/get_all_order_items/ HTTP 500 endpoint.
+ */
+async function fetchAggregatedLiveOrders(profiles) {
+  const eligible = profiles.filter((p) => p.phone && p.phone !== '—');
+  const uniquePhones = new Map();
+  eligible.forEach((p) => {
+    if (!uniquePhones.has(p.phone)) uniquePhones.set(p.phone, p);
+  });
+
+  const results = await Promise.allSettled(
+    Array.from(uniquePhones.entries()).map(([phone, profile]) =>
+      crmClient
+        .get(KUIKY_ENDPOINTS.ORDERS_BY_SHOPKEEPER, { params: { mobile: phone } })
+        .then((res) => ({ profile, raw: unwrapList(res.data) }))
+    )
+  );
+
+  const byOrderId = new Map();
+  const soldByProduct = new Map();
+  let okCount = 0;
+
+  results.forEach((r) => {
+    if (r.status !== 'fulfilled') return;
+    okCount += 1;
+    const { profile, raw } = r.value;
+    raw.forEach((o) => {
+      const id = String(o.id);
+      if (byOrderId.has(id)) return;
+      const items = Array.isArray(o.items) ? o.items : [];
+      const orderType = profile.is_food ? 'food' : 'retail';
+      const total = Number(o.total || 0);
+      const commRate = profile.commission_rate || (profile.is_food ? 15 : 12);
+      const status = String(o.status || 'pending').toLowerCase();
+
+      items.forEach((it) => {
+        if (status !== 'cancelled' && it.product_id != null) {
+          soldByProduct.set(it.product_id, (soldByProduct.get(it.product_id) || 0) + Number(it.quantity || 1));
+        }
+      });
+
+      byOrderId.set(id, {
+        id: `ORD-${o.id}`,
+        numeric_id: o.id,
+        customer_id: null,
+        customer_name: 'Marketplace Customer',
+        order_type: orderType,
+        shop_id: profile.id,
+        shop_name: profile.shop_name,
+        status,
+        payment_status: status === 'cancelled' ? 'cancelled' : 'paid',
+        payment_method: 'Online',
+        subtotal_amount: total,
+        discount_amount: 0,
+        total_amount: total,
+        commission_rate: commRate,
+        commission_amount: Number(((total * commRate) / 100).toFixed(2)),
+        delivery_partner_id: null,
+        delivery_address_snapshot: profile.address,
+        coupon_code: null,
+        cancellation_reason: null,
+        created_at: o.date ? `${o.date}T00:00:00Z` : new Date().toISOString(),
+        raw_date: o.date || '',
+        items: items.map((it) => ({
+          id: it.id,
+          product_id: it.product_id,
+          name: it.name,
+          variant: it.value || 'Standard',
+          qty: Number(it.quantity || 1),
+          unit_price: Number(it.price || 0),
+          shop_id: profile.id,
+          image_url: resolveMediaUrl(it.image_url),
+          commission_rate: commRate,
+          commission_amount: Number(((Number(it.price || 0) * Number(it.quantity || 1) * commRate) / 100).toFixed(2)),
+        })),
+        tracking: [
+          {
+            status,
+            note: `Live status from /kukiy/get-orders-by-shopkeeper/ (${profile.shop_name})`,
+            timestamp: o.date ? `${o.date}T00:00:00Z` : new Date().toISOString(),
+          },
+        ],
+      });
+    });
+  });
+
+  const orders = Array.from(byOrderId.values()).sort((a, b) => Number(b.numeric_id) - Number(a.numeric_id));
+
+  // Build real date-grouped salesTrend from fetched orders
+  const byDate = new Map();
+  orders.forEach((o) => {
+    if (o.status === 'cancelled') return;
+    const key = o.raw_date || o.created_at.slice(0, 10);
+    const cur = byDate.get(key) || { date: key, label: formatShortDate(key), retail: 0, food: 0, orders: 0 };
+    if (o.order_type === 'food') cur.food += o.total_amount;
+    else cur.retail += o.total_amount;
+    cur.orders += 1;
+    byDate.set(key, cur);
+  });
+  const salesTrend = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  return { orders, salesTrend, soldByProduct, okCount, totalChecked: uniquePhones.size };
+}
+
+/**
+ * Fetches all working Kuiky backend endpoints in parallel and returns normalized CRM data
+ * plus accurate per-endpoint health status.
  */
 export async function fetchAllKuikyLiveData() {
-  const [
-    catRes,
-    subRes,
-    profRes,
-    prodRes,
-    varRes,
-    bannerRes,
-    popularRes,
-    ordersRes,
-    findRes,
-  ] = await Promise.allSettled([
+  const [catRes, subRes, profRes, prodRes, varRes, bannerRes, popularRes, findRes] = await Promise.allSettled([
     crmClient.get(KUIKY_ENDPOINTS.CATEGORIES),
     crmClient.get(KUIKY_ENDPOINTS.SUBCATEGORIES),
     crmClient.get(KUIKY_ENDPOINTS.PROFILES),
@@ -270,8 +378,7 @@ export async function fetchAllKuikyLiveData() {
     crmClient.get(KUIKY_ENDPOINTS.VARIATIONS),
     crmClient.get(KUIKY_ENDPOINTS.BANNERS),
     crmClient.get(KUIKY_ENDPOINTS.POPULAR_PRODUCTS),
-    crmClient.get(KUIKY_ENDPOINTS.ALL_ORDER_ITEMS),
-    crmClient.get(KUIKY_ENDPOINTS.FIND_ALL),
+    crmClient.get('m/admin/customers/').catch(() => crmClient.get(KUIKY_ENDPOINTS.FIND_ALL)),
   ]);
 
   const statusOf = (res) =>
@@ -290,18 +397,38 @@ export async function fetchAllKuikyLiveData() {
   const rawVariations = varRes.status === 'fulfilled' ? unwrapList(varRes.value.data) : [];
   const rawBanners = bannerRes.status === 'fulfilled' ? unwrapList(bannerRes.value.data) : [];
   const rawPopular = popularRes.status === 'fulfilled' ? unwrapList(popularRes.value.data) : [];
+  const rawCustomers = findRes.status === 'fulfilled' ? unwrapList(findRes.value.data) : [];
+
+  const customers = rawCustomers.map((c, idx) => ({
+    id: c.id ?? idx + 1,
+    name: c.name || c.full_name || c.username || c.email || `Customer #${c.id ?? idx + 1}`,
+    email: c.email || '—',
+    phone: c.phone_number || c.mobile || c.phone || '—',
+    role: c.role || 'customer',
+    is_active: c.is_active !== false,
+    blocked_reason: c.blocked_reason || null,
+    city: c.city || '—',
+    last_login_at: c.last_login_at || c.updated_at || null,
+    created_at: c.created_at || new Date().toISOString(),
+    addresses: Array.isArray(c.addresses) ? c.addresses : [],
+    reviews: Array.isArray(c.reviews) ? c.reviews : [],
+    total_orders: Number(c.total_orders ?? c.order_count ?? 0),
+    total_spent: Number(c.total_spent ?? c.lifetime_spend ?? 0),
+  }));
 
   const popularIds = new Set(rawPopular.map((p) => p.id));
   const profiles = mapProfiles(rawProfiles);
+
+  // Aggregate live orders per shopkeeper using ?mobile=<phone>
+  const orderAgg = await fetchAggregatedLiveOrders(profiles);
+
   const categories = mapCategories(rawCategories, rawSubcategories, rawProfiles, rawProducts);
   const subcategories = mapSubcategories(rawSubcategories);
-  const products = mapProducts(rawProducts, rawVariations, profiles, popularIds);
+  const products = mapProducts(rawProducts, rawVariations, profiles, popularIds, orderAgg.soldByProduct);
   const banners = mapBanners(rawBanners, profiles);
 
   const anyCoreOk =
-    profRes.status === 'fulfilled' ||
-    prodRes.status === 'fulfilled' ||
-    subRes.status === 'fulfilled';
+    profRes.status === 'fulfilled' || prodRes.status === 'fulfilled' || subRes.status === 'fulfilled';
 
   return {
     ok: anyCoreOk,
@@ -314,13 +441,19 @@ export async function fetchAllKuikyLiveData() {
       variations: statusOf(varRes),
       banners: statusOf(bannerRes),
       popular_products: statusOf(popularRes),
-      orders: statusOf(ordersRes),
+      orders:
+        orderAgg.okCount > 0
+          ? { ok: true, status: 200, count: orderAgg.orders.length, source: 'get-orders-by-shopkeeper' }
+          : { ok: false, status: 500, error: 'No shopkeeper orders returned' },
       customers: statusOf(findRes),
     },
     categories,
     subcategories,
     profiles,
     products,
+    customers,
+    orders: orderAgg.orders,
+    salesTrend: orderAgg.salesTrend,
     banners,
   };
 }
@@ -341,6 +474,21 @@ export async function fetchProductReviewsApi(productId) {
 
 export async function patchProductApi(productId, patch) {
   const res = await crmClient.patch(KUIKY_ENDPOINTS.productDetail(productId), patch);
+  return res.data;
+}
+
+export async function createProductApi(payload) {
+  const res = await crmClient.post(KUIKY_ENDPOINTS.PRODUCTS, payload);
+  return res.data;
+}
+
+export async function createVariationApi(payload) {
+  const res = await crmClient.post(KUIKY_ENDPOINTS.VARIATIONS, payload);
+  return res.data;
+}
+
+export async function deleteProductApi(productId) {
+  const res = await crmClient.delete(KUIKY_ENDPOINTS.productDetail(productId));
   return res.data;
 }
 
@@ -367,8 +515,32 @@ export async function patchProfileApi(profileId, patch) {
   return res.data;
 }
 
+export async function updateOrderStatusApi(numericOrderId, status) {
+  const payload = { status };
+  try {
+    const res = await crmClient.patch(KUIKY_ENDPOINTS.orderUpdateStatus(numericOrderId), payload);
+    return res.data;
+  } catch (err) {
+    if (err?.response?.status === 404 || err?.response?.status === 405) {
+      const res = await crmClient.post(KUIKY_ENDPOINTS.orderUpdateStatusAlt(numericOrderId), payload);
+      return res.data;
+    }
+    throw err;
+  }
+}
+
+export async function cancelOrderApi(numericOrderId, reason = '') {
+  const res = await crmClient.post(KUIKY_ENDPOINTS.orderCancel(numericOrderId), { reason });
+  return res.data;
+}
+
 export async function createCategoryApi(payload) {
   const res = await crmClient.post(KUIKY_ENDPOINTS.CATEGORIES, payload);
+  return res.data;
+}
+
+export async function toggleCategoryApi(categoryId, is_active) {
+  const res = await crmClient.patch(`${KUIKY_ENDPOINTS.CATEGORIES}${categoryId}/`, { is_active });
   return res.data;
 }
 
@@ -377,36 +549,75 @@ export async function createSubcategoryApi(payload) {
   return res.data;
 }
 
+export async function createProfileApi(payload) {
+  const res = await crmClient.post(KUIKY_ENDPOINTS.PROFILE_CREATE, payload);
+  return res.data;
+}
+
+export async function deleteProfileApi(profileId) {
+  const res = await crmClient.delete(KUIKY_ENDPOINTS.profileDetail(profileId));
+  return res.data;
+}
+
 /**
- * Authenticates against the real Django POST /kukiy/login/ endpoint.
- * Matches the payload & token keys used in Kuiky-web's authService.jsx.
+ * Authenticates against the real Kuiky mobile/web backend:
+ *   POST /kukiy/m/auth/login/  with  { identifier, password }
+ * Falls back to legacy POST /kukiy/login/ only if /m/auth/login/ returns 404.
  */
 export async function loginApi(identifier, password) {
   const id = String(identifier || '').trim();
-  const payload = {
-    username: id,
-    email: id,
-    mobile: id,
-    mobile_number: id,
-    phone: id,
-    password,
-  };
-  const res = await crmClient.post(KUIKY_ENDPOINTS.LOGIN, payload);
+  let res;
+  try {
+    res = await crmClient.post('m/auth/login/', { identifier: id, password });
+  } catch (err) {
+    if (err?.response?.status === 404) {
+      res = await crmClient.post(KUIKY_ENDPOINTS.LOGIN, { mobile: id, password });
+    } else {
+      throw err;
+    }
+  }
   const d = res.data || {};
   const accessToken =
-    d.access || d.token || d.access_token || d.jwt_token || d.accessToken || null;
-  const refreshToken = d.refresh || d.refresh_token || d.refreshToken || null;
-  const userObj = d.user || d.customer || (d.id ? d : {});
+    d.access_token ||
+    d.access ||
+    d.token ||
+    d.jwt_token ||
+    d.tokens?.access_token ||
+    d.tokens?.access ||
+    null;
+  const refreshToken =
+    d.refresh_token ||
+    d.refresh ||
+    d.tokens?.refresh_token ||
+    d.tokens?.refresh ||
+    null;
+  const userObj = d.user || d.customer || d.profile || (d.id ? d : {});
+  const isEmail = id.includes('@');
   return {
     accessToken,
     refreshToken,
     user: {
-      id: userObj?.id || userObj?.user_id || d.user_id || d.id || 1,
-      username: userObj?.username || userObj?.name || id,
-      full_name: userObj?.name || userObj?.username || userObj?.mname || id,
-      email: userObj?.email || (id.includes('@') ? id : 'admin@kuiky.in'),
+      id: userObj?.id || userObj?.user_id || d.user_id || d.id || null,
+      sellerId: userObj?.seller_id || userObj?.profile_id || userObj?.shop_id || null,
+      username: userObj?.username || userObj?.phone_number || userObj?.email || id,
+      full_name: userObj?.name || userObj?.full_name || userObj?.username || id,
+      name: userObj?.name || userObj?.full_name || userObj?.username || id,
+      email: userObj?.email || (isEmail ? id : ''),
+      phone: userObj?.phone_number || userObj?.mobile || (!isEmail ? id : ''),
+      storeName: userObj?.shop_name || userObj?.store_name || null,
+      backendRole: userObj?.role || d.role || null,
       role_code: 'super_admin',
     },
     raw: d,
   };
+}
+
+export async function fetchMeApi() {
+  const res = await crmClient.get('m/auth/me/');
+  return res.data;
+}
+
+export async function fetchAdminCustomersProtectedApi() {
+  const res = await crmClient.get('m/admin/customers/');
+  return unwrapList(res.data);
 }
