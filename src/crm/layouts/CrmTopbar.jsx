@@ -1,15 +1,15 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Bell, Menu, LogOut, Shield, ChevronDown, CheckCheck } from 'lucide-react';
+import { Search, Bell, Menu, LogOut, Shield, ChevronDown, CheckCheck, RefreshCw } from 'lucide-react';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useToast } from '../context/ToastContext';
-import { FOOD_CATEGORY_ID } from '../data/seedData';
+import { isFoodCategory } from '../services/kuikyApi';
 import { initials, formatDateTime } from '../utils/format';
 
 export default function CrmTopbar({ onOpenMobile }) {
   const { user, role, logout } = useCrmAuth();
-  const { data, counts, markNotificationRead, markAllNotificationsRead } = useCrmStore();
+  const { data, counts, liveStatus, refreshLiveData, markNotificationRead, markAllNotificationsRead } = useCrmStore();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -48,22 +48,22 @@ export default function CrmTopbar({ onOpenMobile }) {
     });
     data.profiles.forEach((p) => {
       if (p.shop_name.toLowerCase().includes(q) || p.owner_name.toLowerCase().includes(q)) {
-        const isFood = p.category_id === FOOD_CATEGORY_ID;
+        const isFood = isFoodCategory(p.category_id, p.category_name);
         hits.push({
           type: isFood ? 'Restaurant' : 'Seller',
           label: p.shop_name,
-          sub: p.city,
+          sub: p.email,
           to: isFood ? `/crm/restaurants/${p.id}` : `/crm/sellers/${p.id}`,
         });
       }
     });
     data.products.forEach((pr) => {
       if (pr.name.toLowerCase().includes(q) || pr.sku_prefix.toLowerCase().includes(q)) {
-        const isFood = pr.category_id === FOOD_CATEGORY_ID;
+        const isFood = isFoodCategory(pr.category_id, pr.category_name);
         hits.push({
           type: isFood ? 'Dish' : 'Product',
           label: pr.name,
-          sub: pr.sku_prefix,
+          sub: `${pr.shop_name} · ${pr.sku_prefix}`,
           to: isFood ? `/crm/food/${pr.id}` : `/crm/products/${pr.id}`,
         });
       }
@@ -118,7 +118,25 @@ export default function CrmTopbar({ onOpenMobile }) {
       </div>
 
       <div className="crm-topbar-right">
-        <span className="crm-badge crm-badge-dark crm-desktop-only" title="Current active RBAC role">
+        <button
+          className="crm-icon-btn"
+          onClick={async () => {
+            await refreshLiveData();
+            showToast('Synced latest data from Kuiky API.', 'success');
+          }}
+          title={`Sync live API (${liveStatus.baseUrl})`}
+          aria-label="Refresh live data"
+        >
+          <RefreshCw
+            size={16}
+            style={{
+              animation: liveStatus.state === 'syncing' ? 'crm-spin 0.9s linear infinite' : undefined,
+              color: liveStatus.state === 'error' ? '#dc2626' : '#2563eb',
+            }}
+          />
+        </button>
+
+        <span className="crm-badge crm-badge-dark crm-desktop-only" title="Current active role">
           <Shield size={11} /> {role?.name}
         </span>
 

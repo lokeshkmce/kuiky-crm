@@ -23,7 +23,7 @@ import kuikyLogoDark from '../assets/kuiky-logo-dark.png';
 
 export default function CrmSidebar({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) {
   const { can } = useCrmAuth();
-  const { counts } = useCrmStore();
+  const { counts, liveStatus } = useCrmStore();
 
   const groups = [
     {
@@ -181,8 +181,15 @@ export default function CrmSidebar({ collapsed, setCollapsed, mobileOpen, setMob
 
         {!collapsed && (
           <div className="crm-sidebar-footer">
-            <span>Static Mode · Local Store</span>
-            <span style={{ color: '#34d399', fontWeight: 600 }}>● Live</span>
+            <span>{liveStatus.state === 'live' ? 'Live API · /kukiy/' : liveStatus.state === 'syncing' ? 'Connecting…' : 'API Unreachable'}</span>
+            <span
+              style={{
+                color: liveStatus.state === 'live' ? '#34d399' : liveStatus.state === 'syncing' ? '#60a5fa' : '#f87171',
+                fontWeight: 600,
+              }}
+            >
+              ● {liveStatus.state === 'live' ? 'Live' : liveStatus.state === 'syncing' ? 'Sync' : 'Offline'}
+            </span>
           </div>
         )}
       </aside>

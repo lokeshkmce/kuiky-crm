@@ -65,6 +65,59 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes crm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.crm-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--crm-border);
+  background: #f1f5f9;
+  flex-shrink: 0;
+}
+
+.crm-thumb-lg {
+  width: 68px;
+  height: 68px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--crm-border);
+  background: #f1f5f9;
+  flex-shrink: 0;
+}
+
+.crm-api-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 13px;
+}
+
+.crm-api-banner.warn {
+  background: #fefce8;
+  border-color: #fde68a;
+  color: #854d0e;
+}
+
+.crm-api-banner.error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
 .crm-shell {
   display: flex;
   min-height: 100vh;

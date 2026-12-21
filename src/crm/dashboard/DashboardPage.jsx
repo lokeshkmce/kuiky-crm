@@ -27,20 +27,22 @@ import {
 import KpiCard from '../components/KpiCard';
 import StatusBadge from '../components/StatusBadge';
 import { useCrmStore } from '../context/CrmStoreContext';
-import { FOOD_CATEGORY_ID } from '../data/seedData';
+import { isFoodCategory } from '../services/kuikyApi';
 import { formatINR, formatDateTime } from '../utils/format';
 
 export default function DashboardPage() {
-  const { data, counts } = useCrmStore();
+  const { data, counts, liveStatus, refreshLiveData } = useCrmStore();
   const [range, setRange] = useState('12d');
 
   const kpis = useMemo(() => {
     const activeCustomers = data.customers.filter((c) => c.is_active).length;
     const blockedCustomers = data.customers.length - activeCustomers;
-    const allSellers = data.profiles.filter((p) => p.category_id !== FOOD_CATEGORY_ID);
+    const allSellers = data.profiles.filter((p) => !isFoodCategory(p.category_id, p.category_name));
     const liveSellers = allSellers.filter((p) => p.approval_status === 'approved' && p.is_active).length;
-    const allRestaurants = data.profiles.filter((p) => p.category_id === FOOD_CATEGORY_ID);
+    const allRestaurants = data.profiles.filter((p) => isFoodCategory(p.category_id, p.category_name));
     const liveRestaurants = allRestaurants.filter((p) => p.approval_status === 'approved' && p.is_active).length;
+    const retailProducts = data.products.filter((p) => !isFoodCategory(p.category_id, p.category_name));
+    const foodDishes = data.products.filter((p) => isFoodCategory(p.category_id, p.category_name));
     const retailRevenue = data.orders
       .filter((o) => o.order_type === 'retail' && o.status !== 'cancelled')
       .reduce((s, o) => s + Number(o.total_amount), 0);
@@ -51,11 +53,15 @@ export default function DashboardPage() {
       .filter((o) => o.status !== 'cancelled')
       .reduce((s, o) => s + Number(o.commission_amount || 0), 0);
 
-    // Combine baseline salesTrend with live order totals
     const trendSlice = range === '7d' ? data.salesTrend.slice(-7) : data.salesTrend;
     const totalTrendRetail = trendSlice.reduce((s, t) => s + t.retail, 0);
     const totalTrendFood = trendSlice.reduce((s, t) => s + t.food, 0);
     const pendingTotal = counts.pendingSellerApprovals + counts.pendingRestaurantApprovals;
+
+    const totalCatalogRetail = retailProducts.reduce((s, p) => s + Number(p.variations?.[0]?.offer_price || p.variations?.[0]?.price || 0), 0);
+    const totalCatalogFood = foodDishes.reduce((s, p) => s + Number(p.variations?.[0]?.offer_price || p.variations?.[0]?.price || 0), 0);
+    const displayRetail = retailRevenue || totalTrendRetail;
+    const displayFood = foodRevenue || totalTrendFood;
 
     return {
       totalCustomers: data.customers.length,
@@ -65,14 +71,16 @@ export default function DashboardPage() {
       liveSellers,
       totalRestaurants: allRestaurants.length,
       liveRestaurants,
+      retailCount: retailProducts.length,
+      foodCount: foodDishes.length,
       pendingTotal,
-      totalRevenue: totalTrendRetail + totalTrendFood,
+      totalRevenue: displayRetail + displayFood,
       commissionTotal,
-      liveOrdersRevenue: retailRevenue + foodRevenue,
       split: [
-        { name: 'Retail (Fashion & Tech)', value: totalTrendRetail, color: '#0f172a' },
-        { name: 'Food & Restaurants', value: totalTrendFood, color: '#2563eb' },
+        { name: 'Retail (Products)', value: displayRetail || totalCatalogRetail || 1, color: '#0f172a', raw: retailProducts.length },
+        { name: 'Food (Restaurants)', value: displayFood || totalCatalogFood || 1, color: '#2563eb', raw: foodDishes.length },
       ],
+      hasSalesSeries: trendSlice.length > 0,
       trendSlice,
     };
   }, [data, range, counts.pendingSellerApprovals, counts.pendingRestaurantApprovals]);
@@ -113,6 +121,32 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Live API Status Strip */}
+      <div className={`crm-api-banner ${liveStatus.state === 'error' ? 'error' : ''}`}>
+        <div>
+          <strong>
+            {liveStatus.state === 'syncing'
+              ? 'Connecting to Kuiky live backend…'
+              : liveStatus.state === 'live'
+              ? 'Connected to Live Kuiky API'
+              : 'Live API Error'}
+          </strong>{' '}
+          <span style={{ opacity: 0.85 }}>
+            <code>{liveStatus.baseUrl}</code>
+            {liveStatus.syncedAt && ` · Synced ${formatDateTime(liveStatus.syncedAt)}`}
+            {liveStatus.endpointHealth?.orders && !liveStatus.endpointHealth.orders.ok && (
+              <> · Orders endpoint: {liveStatus.endpointHealth.orders.error}</>
+            )}
+            {liveStatus.endpointHealth?.customers && !liveStatus.endpointHealth.customers.ok && (
+              <> · Customers endpoint: {liveStatus.endpointHealth.customers.error}</>
+            )}
+          </span>
+        </div>
+        <button className="crm-btn crm-btn-secondary crm-btn-sm" onClick={refreshLiveData}>
+          Refresh Live Data
+        </button>
+      </div>
+
       {/* Row 1 KPIs: Business Overview */}
       <div className="crm-section-label">Business Overview</div>
       <div className="crm-kpi-grid">
@@ -122,10 +156,13 @@ export default function DashboardPage() {
           icon={IndianRupee}
           iconBg="#dbeafe"
           iconColor="#1d4ed8"
-          delta="+14.2%"
-          deltaType="up"
-          actionLabel="Reports"
-          to="/crm/reports"
+          footer={
+            liveStatus.endpointHealth?.orders && !liveStatus.endpointHealth.orders.ok
+              ? `Orders API: ${liveStatus.endpointHealth.orders.error}`
+              : `${data.orders.length} live orders`
+          }
+          actionLabel="Orders"
+          to="/crm/orders"
         />
         <KpiCard
           label="Customers"
@@ -133,7 +170,11 @@ export default function DashboardPage() {
           icon={Users}
           iconBg="#dbeafe"
           iconColor="#1d4ed8"
-          footer={`${kpis.activeCustomers} active · ${kpis.blockedCustomers} blocked`}
+          footer={
+            liveStatus.endpointHealth?.customers && !liveStatus.endpointHealth.customers.ok
+              ? 'Requires JWT auth (401)'
+              : `${kpis.activeCustomers} active · ${kpis.blockedCustomers} blocked`
+          }
           actionLabel="Manage"
           to="/crm/customers"
         />
@@ -230,6 +271,18 @@ export default function DashboardPage() {
             </div>
           </div>
           <div className="crm-card-body" style={{ height: 290 }}>
+            {!kpis.hasSalesSeries ? (
+              <div className="crm-empty" style={{ paddingTop: 72 }}>
+                <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 4 }}>No order sales data yet</div>
+                <div style={{ fontSize: 13 }}>
+                  Live catalog synced: <strong>{data.profiles.length}</strong> vendors,{' '}
+                  <strong>{data.products.length}</strong> products &amp; dishes,{' '}
+                  <strong>{data.subcategories.length}</strong> subcategories.
+                  <br />
+                  Sales charts populate automatically once <code>/kukiy/get_all_order_items/</code> returns orders.
+                </div>
+              </div>
+            ) : (
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={kpis.trendSlice} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
@@ -255,12 +308,15 @@ export default function DashboardPage() {
                 <Area type="monotone" dataKey="food" name="Food GMV" stroke="#2563eb" strokeWidth={2.2} fill="url(#gFood)" />
               </AreaChart>
             </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="crm-card">
           <div className="crm-card-header">
-            <h2 className="crm-card-title">Category Revenue Split</h2>
+            <h2 className="crm-card-title">
+              {kpis.hasSalesSeries ? 'Category Revenue Split' : 'Live Catalog Split'}
+            </h2>
           </div>
           <div className="crm-card-body" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
             <div style={{ width: '100%', height: 195 }}>
@@ -271,13 +327,20 @@ export default function DashboardPage() {
                       <Cell key={entry.name} fill={entry.color} />
                     ))}
                   </Pie>
-                  <Tooltip formatter={(val) => formatINR(val)} />
+                  <Tooltip
+                    formatter={(val, _name, item) =>
+                      kpis.hasSalesSeries ? formatINR(val) : `${item?.payload?.raw ?? 0} live items`
+                    }
+                  />
                 </PieChart>
               </ResponsiveContainer>
             </div>
             <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
               {kpis.split.map((entry) => {
-                const pct = ((entry.value / (kpis.totalRevenue || 1)) * 100).toFixed(1);
+                const denom = kpis.hasSalesSeries
+                  ? kpis.totalRevenue || 1
+                  : kpis.split.reduce((s, x) => s + (x.value || 0), 0) || 1;
+                const pct = ((entry.value / denom) * 100).toFixed(1);
                 return (
                   <div key={entry.name} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -285,7 +348,8 @@ export default function DashboardPage() {
                       {entry.name}
                     </span>
                     <strong className="crm-num">
-                      {formatINR(entry.value)} <span style={{ color: '#64748b', fontWeight: 500 }}>({pct}%)</span>
+                      {kpis.hasSalesSeries ? formatINR(entry.value) : `${entry.raw} items`}{' '}
+                      <span style={{ color: '#64748b', fontWeight: 500 }}>({pct}%)</span>
                     </strong>
                   </div>
                 );
@@ -310,7 +374,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               pendingVendors.map((v) => {
-                const isFood = v.category_id === FOOD_CATEGORY_ID;
+                const isFood = isFoodCategory(v.category_id, v.category_name);
                 const cat = data.categories.find((c) => c.id === v.category_id);
                 return (
                   <div

@@ -9,7 +9,7 @@ import PermissionGate, { AccessDeniedCard } from '../components/PermissionGate';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useToast } from '../context/ToastContext';
-import { FOOD_CATEGORY_ID } from '../data/seedData';
+import { isFoodCategory } from '../services/kuikyApi';
 import { formatINR, formatDate } from '../utils/format';
 
 /**
@@ -32,20 +32,20 @@ export function VendorsListPage({ mode = 'seller', approvalsOnly = false }) {
   }
 
   const basePath = isFood ? '/crm/restaurants' : '/crm/sellers';
-  const retailCategories = data.categories.filter((c) => c.id !== FOOD_CATEGORY_ID && c.is_active);
+  const retailCategories = data.categories.filter((c) => !isFoodCategory(c.id, c.name) && c.is_active);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return data.profiles
-      .filter((p) => (isFood ? p.category_id === FOOD_CATEGORY_ID : p.category_id !== FOOD_CATEGORY_ID))
+      .filter((p) => (isFood ? isFoodCategory(p.category_id, p.category_name) : !isFoodCategory(p.category_id, p.category_name)))
       .filter((p) => {
-        if (q && !`${p.shop_name} ${p.owner_name} ${p.city} ${p.gst_number}`.toLowerCase().includes(q)) return false;
+        if (q && !`${p.shop_name} ${p.owner_name} ${p.email} ${p.city} ${p.gst_number}`.toLowerCase().includes(q)) return false;
         if (statusFilter !== 'all' && p.approval_status !== statusFilter) return false;
         if (!isFood && catFilter !== 'all' && String(p.category_id) !== catFilter) return false;
         return true;
       })
       .map((p) => {
-        const itemCount = data.products.filter((pr) => pr.shop_id === p.id).length;
+        const itemCount = data.products.filter((pr) => pr.shop_id === p.id || pr.shop_name === p.shop_name).length;
         const sales = data.orders
           .filter((o) => o.shop_id === p.id && o.status !== 'cancelled')
           .reduce((s, o) => s + Number(o.total_amount), 0);
@@ -59,9 +59,16 @@ export function VendorsListPage({ mode = 'seller', approvalsOnly = false }) {
       label: isFood ? 'Restaurant' : 'Seller Store',
       sortable: true,
       render: (p) => (
-        <div>
-          <Link to={`${basePath}/${p.id}`} className="crm-link">{p.shop_name}</Link>
-          <div style={{ fontSize: 12, color: '#64748b' }}>Owner: {p.owner_name} · {p.city}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {p.shop_image ? (
+            <img src={p.shop_image} alt={p.shop_name} className="crm-thumb" loading="lazy" />
+          ) : (
+            <span className="crm-avatar">{(p.shop_name || 'K')[0].toUpperCase()}</span>
+          )}
+          <div>
+            <Link to={`${basePath}/${p.id}`} className="crm-link">{p.shop_name}</Link>
+            <div style={{ fontSize: 12, color: '#64748b' }}>{p.email} · {p.phone}</div>
+          </div>
         </div>
       ),
     },
@@ -248,8 +255,17 @@ export function VendorDetailPage({ mode = 'seller' }) {
               <span className="crm-kv-label">Phone</span><span className="crm-kv-val crm-num">{vendor.phone}</span>
               <span className="crm-kv-label">Email</span><span className="crm-kv-val">{vendor.email}</span>
               <span className="crm-kv-label">Address</span><span className="crm-kv-val">{vendor.address}</span>
-              <span className="crm-kv-label">GST Number</span><span className="crm-kv-val crm-num">{vendor.gst_number}</span>
-              {isFood && <><span className="crm-kv-label">FSSAI License</span><span className="crm-kv-val crm-num">{vendor.fssai || 'Pending'}</span></>}
+              <span className="crm-kv-label">ID Proof</span>
+              <span className="crm-kv-val">
+                {vendor.id_proof_url ? (
+                  <a href={vendor.id_proof_url} target="_blank" rel="noreferrer" className="crm-link">
+                    View {vendor.id_proof_type || 'Document'}
+                  </a>
+                ) : (
+                  vendor.gst_number
+                )}
+              </span>
+              {isFood && <><span className="crm-kv-label">Prep Time</span><span className="crm-kv-val">{vendor.prep_time_minutes ? `${vendor.prep_time_minutes} mins` : '—'}</span></>}
               <span className="crm-kv-label">Operating Hours</span><span className="crm-kv-val">{vendor.open_hours}</span>
               <span className="crm-kv-label">Joined</span><span className="crm-kv-val">{formatDate(vendor.created_at)}</span>
             </div>

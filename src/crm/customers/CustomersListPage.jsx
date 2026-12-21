@@ -12,7 +12,7 @@ import { useToast } from '../context/ToastContext';
 import { formatINR, formatDate, getCustomerSegment, maskPhone, maskEmail } from '../utils/format';
 
 export default function CustomersListPage() {
-  const { data, toggleCustomerStatus } = useCrmStore();
+  const { data, liveStatus, toggleCustomerStatus } = useCrmStore();
   const { can, shouldMaskPii } = useCrmAuth();
   const { showToast } = useToast();
 
@@ -127,6 +127,16 @@ export default function CustomersListPage() {
           />
         </div>
       </div>
+
+      {liveStatus.endpointHealth?.customers && !liveStatus.endpointHealth.customers.ok && (
+        <div className="crm-api-banner warn">
+          <span>
+            <strong>Customers endpoint protected:</strong> <code>GET /kukiy/find/</code> returned{' '}
+            <strong>{liveStatus.endpointHealth.customers.error}</strong>. Sign in with a valid Django JWT token
+            (or expose a paginated admin customers endpoint) to load live shoppers.
+          </span>
+        </div>
+      )}
 
       <div className="crm-card">
         <div className="crm-filter-bar">

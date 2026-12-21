@@ -9,7 +9,7 @@ import PermissionGate, { AccessDeniedCard } from '../components/PermissionGate';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useCrmAuth } from '../context/CrmAuthContext';
 import { useToast } from '../context/ToastContext';
-import { FOOD_CATEGORY_ID } from '../data/seedData';
+import { isFoodCategory, fetchProductImagesApi, fetchProductReviewsApi } from '../services/kuikyApi';
 import { formatINR } from '../utils/format';
 
 export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
@@ -28,17 +28,17 @@ export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
   }
 
   const basePath = isFood ? '/crm/food' : '/crm/products';
-  const relevantShops = data.profiles.filter((p) => (isFood ? p.category_id === FOOD_CATEGORY_ID : p.category_id !== FOOD_CATEGORY_ID));
-  const retailCategories = data.categories.filter((c) => c.id !== FOOD_CATEGORY_ID && c.is_active);
-  const foodSubcats = data.subcategories.filter((s) => s.category_id === FOOD_CATEGORY_ID);
+  const relevantShops = data.profiles.filter((p) => (isFood ? isFoodCategory(p.category_id, p.category_name) : !isFoodCategory(p.category_id, p.category_name)));
+  const retailCategories = data.categories.filter((c) => !isFoodCategory(c.id, c.name) && c.is_active);
+  const foodSubcats = data.subcategories.filter((s) => isFoodCategory(s.category_id, s.category_name));
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return data.products
-      .filter((pr) => (isFood ? pr.category_id === FOOD_CATEGORY_ID : pr.category_id !== FOOD_CATEGORY_ID))
+      .filter((pr) => (isFood ? isFoodCategory(pr.category_id, pr.category_name) : !isFoodCategory(pr.category_id, pr.category_name)))
       .filter((pr) => {
         if (lowStockOnly && !pr.variations.some((v) => v.stock <= pr.low_stock_threshold)) return false;
-        if (q && !`${pr.name} ${pr.sku_prefix}`.toLowerCase().includes(q)) return false;
+        if (q && !`${pr.name} ${pr.sku_prefix} ${pr.shop_name || ''}`.toLowerCase().includes(q)) return false;
         if (shopFilter !== 'all' && String(pr.shop_id) !== shopFilter) return false;
         if (statusFilter !== 'all' && pr.approval_status !== statusFilter) return false;
         if (!isFood && catFilter !== 'all' && String(pr.category_id) !== catFilter) return false;
@@ -60,20 +60,31 @@ export function CatalogListPage({ mode = 'product', lowStockOnly = false }) {
       render: (pr) => {
         const shop = data.profiles.find((p) => p.id === pr.shop_id);
         return (
-          <div>
-            <Link to={`${basePath}/${pr.id}`} className="crm-link">{pr.name}</Link>
-            <div style={{ fontSize: 12, color: '#64748b' }}>{shop?.shop_name || '—'} · {pr.sku_prefix}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {pr.image_url ? (
+              <img src={pr.image_url} alt={pr.name} className="crm-thumb" loading="lazy" />
+            ) : (
+              <span className="crm-thumb" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, color: '#64748b' }}>
+                {(pr.name || 'K')[0]}
+              </span>
+            )}
+            <div>
+              <Link to={`${basePath}/${pr.id}`} className="crm-link">{pr.name}</Link>
+              <div style={{ fontSize: 12, color: '#64748b' }}>{shop?.shop_name || pr.shop_name || '—'} · {pr.sku_prefix}</div>
+            </div>
           </div>
         );
       },
     },
     {
       key: 'category',
-      label: isFood ? 'Cuisine / Section' : 'Category',
+      label: isFood ? 'Menu Section' : 'Subcategory',
       render: (pr) =>
-        isFood
-          ? data.subcategories.find((s) => s.id === pr.subcategory_id)?.name || '—'
-          : data.categories.find((c) => c.id === pr.category_id)?.name || '—',
+        pr.subcategory_name ||
+        data.subcategories.find((s) => s.id === pr.subcategory_id)?.name ||
+        pr.category_name ||
+        data.categories.find((c) => c.id === pr.category_id)?.name ||
+        '—',
     },
     {
       key: 'min_price',
@@ -195,7 +206,15 @@ export function CatalogDetailPage({ mode = 'product' }) {
   const product = data.products.find((p) => String(p.id) === String(id));
   const [rejectOpen, setRejectOpen] = useState(false);
   const [edits, setEdits] = useState({});
+  const [gallery, setGallery] = useState([]);
+  const [reviews, setReviews] = useState([]);
   const basePath = isFood ? '/crm/food' : '/crm/products';
+
+  React.useEffect(() => {
+    if (!id) return;
+    fetchProductImagesApi(id).then(setGallery).catch(() => setGallery([]));
+    fetchProductReviewsApi(id).then(setReviews).catch(() => setReviews([]));
+  }, [id]);
 
   if (!can(isFood ? 'food.view' : 'products.view')) {
     return <AccessDeniedCard moduleName="Catalog Detail" />;
@@ -221,14 +240,17 @@ export function CatalogDetailPage({ mode = 'product' }) {
       </div>
 
       <div className="crm-page-header">
-        <div>
-          <h1 className="crm-page-title">
-            {product.name}
-            <StatusBadge status={product.approval_status} />
-          </h1>
-          <p className="crm-page-subtitle">
-            {category?.name} · {shop?.shop_name} · SKU: {product.sku_prefix} · Low-stock threshold: {product.low_stock_threshold}
-          </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          {product.image_url && <img src={product.image_url} alt={product.name} className="crm-thumb-lg" />}
+          <div>
+            <h1 className="crm-page-title">
+              {product.name}
+              <StatusBadge status={product.approval_status} />
+            </h1>
+            <p className="crm-page-subtitle">
+              {category?.name || product.category_name} · {shop?.shop_name || product.shop_name} · SKU: {product.sku_prefix} · Low-stock threshold: {product.low_stock_threshold}
+            </p>
+          </div>
         </div>
         <div className="crm-header-actions">
           <Link to={basePath} className="crm-btn crm-btn-secondary"><ArrowLeft size={15} /> Back</Link>
@@ -336,6 +358,33 @@ export function CatalogDetailPage({ mode = 'product' }) {
           </table>
         </div>
       </div>
+
+      {(gallery.length > 0 || product.description) && (
+        <div className="crm-card" style={{ marginTop: 18 }}>
+          <div className="crm-card-header"><h2 className="crm-card-title">Gallery, Description &amp; Reviews ({reviews.length})</h2></div>
+          <div className="crm-card-body">
+            {product.description && <p style={{ margin: '0 0 14px', fontSize: 13.5, color: '#334155' }}>{product.description}</p>}
+            {gallery.length > 0 && (
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: reviews.length ? 14 : 0 }}>
+                {gallery.map((img) => (
+                  <a key={img.id} href={img.url} target="_blank" rel="noreferrer">
+                    <img src={img.url} alt="" style={{ width: 88, height: 88, objectFit: 'cover', borderRadius: 10, border: '1px solid #e2e8f0' }} />
+                  </a>
+                ))}
+              </div>
+            )}
+            {reviews.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b' }}>No customer reviews yet for this item.</div>
+            ) : (
+              reviews.map((r, i) => (
+                <div key={r.id || i} style={{ padding: '8px 0', borderTop: '1px solid #f1f5f9', fontSize: 13 }}>
+                  <strong>{r.rating}/5</strong> — {r.comment}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={rejectOpen}

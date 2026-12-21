@@ -14,7 +14,7 @@ import { formatINR, formatDateTime } from '../utils/format';
 const ORDER_STATUS_FLOW = ['pending', 'confirmed', 'preparing', 'shipped', 'out_for_delivery', 'delivered'];
 
 export function OrdersListPage() {
-  const { data } = useCrmStore();
+  const { data, liveStatus } = useCrmStore();
   const { can } = useCrmAuth();
   const [params] = useSearchParams();
 
@@ -89,6 +89,16 @@ export function OrdersListPage() {
           />
         </div>
       </div>
+
+      {liveStatus.endpointHealth?.orders && !liveStatus.endpointHealth.orders.ok && (
+        <div className="crm-api-banner warn">
+          <span>
+            <strong>Live Orders API issue:</strong> <code>GET /kukiy/get_all_order_items/</code> returned{' '}
+            <strong>{liveStatus.endpointHealth.orders.error}</strong>. Fix the Django queryset bug on the server
+            (<code>Cannot use QuerySet for &quot;Order&quot;</code>) to display live orders automatically.
+          </span>
+        </div>
+      )}
 
       <div className="crm-card">
         <div className="crm-filter-bar">

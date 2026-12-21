@@ -13,7 +13,7 @@ import ExportMenu from '../components/ExportMenu';
 import { AccessDeniedCard } from '../components/PermissionGate';
 import { useCrmStore } from '../context/CrmStoreContext';
 import { useCrmAuth } from '../context/CrmAuthContext';
-import { FOOD_CATEGORY_ID } from '../data/seedData';
+import { isFoodCategory } from '../services/kuikyApi';
 import { formatINR } from '../utils/format';
 
 export default function ReportsPage() {
@@ -32,7 +32,7 @@ export default function ReportsPage() {
         const rev = data.orders
           .filter((o) => o.shop_id === p.id && o.status !== 'cancelled')
           .reduce((s, o) => s + Number(o.total_amount), 0);
-        return { ...p, rev, type: p.category_id === FOOD_CATEGORY_ID ? 'Restaurant' : 'Seller' };
+        return { ...p, rev, type: isFoodCategory(p.category_id, p.category_name) ? 'Restaurant' : 'Seller' };
       })
       .sort((a, b) => b.rev - a.rev);
 

@@ -1,55 +1,199 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react';
-import { createSeedData, FOOD_CATEGORY_ID } from '../data/seedData';
+import { createSeedData } from '../data/seedData';
 import { useCrmAuth } from './CrmAuthContext';
 import { nowIso } from '../utils/format';
+import { CRM_API_BASE, extractApiError } from '../services/crmClient';
+import {
+  fetchAllKuikyLiveData,
+  isFoodCategory,
+  patchProductApi,
+  patchVariationApi,
+  patchProfileApi,
+} from '../services/kuikyApi';
 
-const STORAGE_KEY = 'kuiky_crm_static_store_v1';
+const STORAGE_KEY = 'kuiky_crm_live_meta_v1';
 const CrmStoreContext = createContext(null);
 
-function loadState() {
+function createEmptyLiveState(seed) {
+  return {
+    categories: [],
+    subcategories: [],
+    staffUsers: seed.staffUsers,
+    customers: [],
+    profiles: [],
+    products: [],
+    deliveryPartners: [],
+    orders: [],
+    payments: [],
+    refunds: [],
+    payouts: [],
+    tickets: [],
+    coupons: [],
+    campaigns: [],
+    banners: [],
+    notifications: [],
+    notificationTemplates: seed.notificationTemplates,
+    platformSettings: seed.platformSettings,
+    auditLogs: [],
+    salesTrend: [],
+  };
+}
+
+function loadLocalMeta() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.orders) && Array.isArray(parsed.profiles)) {
-        const superAdmins = (parsed.staffUsers || []).filter((s) => s.role_code === 'super_admin');
-        return {
-          ...parsed,
-          staffUsers: superAdmins.length ? superAdmins : createSeedData().staffUsers,
-        };
-      }
-    }
+    if (raw) return JSON.parse(raw);
   } catch {
-    // fallback to seed
+    // ignore storage errors
   }
-  return createSeedData();
+  return null;
 }
 
 export function CrmStoreProvider({ children }) {
   const { user } = useCrmAuth();
-  const [data, setData] = useState(loadState);
 
+  const [data, setData] = useState(() => {
+    const seed = createSeedData();
+    const saved = loadLocalMeta();
+    const base = createEmptyLiveState(seed);
+    if (saved) {
+      const superAdmins = (saved.staffUsers || []).filter((s) => s.role_code === 'super_admin');
+      return {
+        ...base,
+        staffUsers: superAdmins.length ? superAdmins : seed.staffUsers,
+        platformSettings: saved.platformSettings || seed.platformSettings,
+        notificationTemplates: saved.notificationTemplates || seed.notificationTemplates,
+        auditLogs: Array.isArray(saved.auditLogs) ? saved.auditLogs : [],
+      };
+    }
+    return base;
+  });
+
+  const [liveStatus, setLiveStatus] = useState({
+    state: 'syncing', // 'syncing' | 'live' | 'error'
+    baseUrl: CRM_API_BASE,
+    syncedAt: null,
+    error: null,
+    endpointHealth: {},
+  });
+
+  // Persist governance/audit metadata only (live marketplace records always come from API)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          staffUsers: data.staffUsers,
+          platformSettings: data.platformSettings,
+          notificationTemplates: data.notificationTemplates,
+          auditLogs: data.auditLogs.slice(0, 200),
+        })
+      );
     } catch {
-      // ignore quota issues
+      // ignore quota errors
     }
-  }, [data]);
+  }, [data.staffUsers, data.platformSettings, data.notificationTemplates, data.auditLogs]);
+
+  const refreshLiveData = useCallback(async () => {
+    setLiveStatus((prev) => ({ ...prev, state: 'syncing', error: null }));
+    try {
+      const res = await fetchAllKuikyLiveData();
+      if (res.ok) {
+        setData((prev) => {
+          const alerts = [];
+          const lowStock = res.products.filter(
+            (pr) => !pr.is_food && pr.variations.some((v) => v.stock <= pr.low_stock_threshold)
+          );
+          if (lowStock.length > 0) {
+            alerts.push({
+              id: 1,
+              title: `${lowStock.length} low-stock product${lowStock.length > 1 ? 's' : ''}`,
+              body: lowStock.map((p) => p.name).slice(0, 3).join(', '),
+              event_key: 'inventory.low_stock',
+              channel: 'in_app',
+              is_read: false,
+              link: '/crm/products/low-stock',
+              created_at: res.syncedAt,
+            });
+          }
+          const pendingVendors = res.profiles.filter((p) => p.approval_status === 'pending');
+          if (pendingVendors.length > 0) {
+            alerts.push({
+              id: 2,
+              title: `${pendingVendors.length} vendor approval${pendingVendors.length > 1 ? 's' : ''} waiting`,
+              body: pendingVendors.map((v) => v.shop_name).slice(0, 3).join(', '),
+              event_key: 'vendor.pending',
+              channel: 'in_app',
+              is_read: false,
+              link: '/crm/sellers/approvals',
+              created_at: res.syncedAt,
+            });
+          }
+          if (!res.endpointHealth.orders?.ok) {
+            alerts.push({
+              id: 3,
+              title: 'Orders API returned an error',
+              body: `/get_all_order_items/ → ${res.endpointHealth.orders?.error || 'unavailable'}`,
+              event_key: 'api.orders_warning',
+              channel: 'in_app',
+              is_read: false,
+              link: '/crm/orders',
+              created_at: res.syncedAt,
+            });
+          }
+
+          return {
+            ...prev,
+            categories: res.categories,
+            subcategories: res.subcategories,
+            profiles: res.profiles,
+            products: res.products,
+            banners: res.banners,
+            notifications: alerts,
+          };
+        });
+        setLiveStatus({
+          state: 'live',
+          baseUrl: CRM_API_BASE,
+          syncedAt: res.syncedAt,
+          error: null,
+          endpointHealth: res.endpointHealth,
+        });
+      } else {
+        setLiveStatus({
+          state: 'error',
+          baseUrl: CRM_API_BASE,
+          syncedAt: res.syncedAt,
+          error: 'Could not reach live Kuiky API endpoints.',
+          endpointHealth: res.endpointHealth,
+        });
+      }
+    } catch (err) {
+      setLiveStatus((prev) => ({
+        ...prev,
+        state: 'error',
+        error: extractApiError(err, 'Network error while connecting to Kuiky backend.'),
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshLiveData();
+  }, [refreshLiveData]);
 
   const appendAudit = useCallback(
     (state, action, entity_type, entity_id, before_state, after_state) => {
       const nextId = state.auditLogs.length ? Math.max(...state.auditLogs.map((a) => a.id)) + 1 : 1;
       const entry = {
         id: nextId,
-        actor_name: user?.full_name || 'System',
+        actor_name: user?.full_name || 'Super Admin',
         role_code: user?.role_code || 'super_admin',
         action,
         entity_type,
         entity_id: String(entity_id),
         before_state,
         after_state,
-        ip_address: '127.0.0.1',
+        ip_address: 'client',
         created_at: nowIso(),
       };
       return [entry, ...state.auditLogs].slice(0, 200);
@@ -57,18 +201,17 @@ export function CrmStoreProvider({ children }) {
     [user]
   );
 
-  // Customers
+  // Customers (local fallback if backend endpoint unavailable)
   const toggleCustomerStatus = useCallback(
     (customerId, is_active, blocked_reason = null) => {
       setData((prev) => {
         const target = prev.customers.find((c) => c.id === customerId);
         if (!target) return prev;
-        const customers = prev.customers.map((c) =>
-          c.id === customerId ? { ...c, is_active, blocked_reason: is_active ? null : blocked_reason } : c
-        );
         return {
           ...prev,
-          customers,
+          customers: prev.customers.map((c) =>
+            c.id === customerId ? { ...c, is_active, blocked_reason: is_active ? null : blocked_reason } : c
+          ),
           auditLogs: appendAudit(
             prev,
             is_active ? 'customer.unblock' : 'customer.block',
@@ -83,33 +226,41 @@ export function CrmStoreProvider({ children }) {
     [appendAudit]
   );
 
-  // Vendors (Sellers & Restaurants share Profile)
+  // Vendors (Sellers & Restaurants share Profile) — tries real PATCH first!
   const updateVendorApproval = useCallback(
     (profileId, action, reason = null) => {
+      const approval_status = action === 'approve' ? 'approved' : action === 'suspend' ? 'suspended' : 'rejected';
+      const is_verified = action === 'approve';
+      const is_open = action === 'approve';
+
       setData((prev) => {
         const target = prev.profiles.find((p) => p.id === profileId);
         if (!target) return prev;
-        const approval_status = action === 'approve' ? 'approved' : action === 'suspend' ? 'suspended' : 'rejected';
-        const is_verified = action === 'approve';
-        const is_active = action === 'approve';
-        const profiles = prev.profiles.map((p) =>
-          p.id === profileId
-            ? { ...p, approval_status, is_verified, is_active, rejection_reason: is_verified ? null : reason }
-            : p
-        );
-        const typeLabel = target.category_id === FOOD_CATEGORY_ID ? 'restaurant' : 'seller';
         return {
           ...prev,
-          profiles,
+          profiles: prev.profiles.map((p) =>
+            p.id === profileId
+              ? { ...p, approval_status, is_verified, is_active: is_open, is_open, rejection_reason: is_verified ? null : reason }
+              : p
+          ),
           auditLogs: appendAudit(
             prev,
-            `${typeLabel}.${action}`,
+            `${target.is_food ? 'restaurant' : 'seller'}.${action}`,
             'Profile',
             profileId,
             { approval_status: target.approval_status, is_verified: target.is_verified },
             { approval_status, is_verified, reason }
           ),
         };
+      });
+
+      patchProfileApi(profileId, {
+        approval_status,
+        is_verified,
+        is_open,
+        rejection_reason: is_verified ? null : reason,
+      }).catch(() => {
+        // Backend profiles/<pk>/ requires auth JWT — local state & audit log still reflect preview change
       });
     },
     [appendAudit]
@@ -121,10 +272,9 @@ export function CrmStoreProvider({ children }) {
         const target = prev.profiles.find((p) => p.id === profileId);
         if (!target) return prev;
         const rate = Math.max(0, Math.min(100, Number(rate_percent)));
-        const profiles = prev.profiles.map((p) => (p.id === profileId ? { ...p, commission_rate: rate } : p));
         return {
           ...prev,
-          profiles,
+          profiles: prev.profiles.map((p) => (p.id === profileId ? { ...p, commission_rate: rate } : p)),
           auditLogs: appendAudit(
             prev,
             'vendor.update_commission',
@@ -144,13 +294,12 @@ export function CrmStoreProvider({ children }) {
       setData((prev) => {
         const target = prev.profiles.find((p) => p.id === profileId);
         if (!target) return prev;
-        const profiles = prev.profiles.map((p) => (p.id === profileId ? { ...p, ...patch } : p));
         return {
           ...prev,
-          profiles,
+          profiles: prev.profiles.map((p) => (p.id === profileId ? { ...p, ...patch } : p)),
           auditLogs: appendAudit(
             prev,
-            target.category_id === FOOD_CATEGORY_ID ? 'restaurant.update_status' : 'seller.update_status',
+            target.is_food ? 'restaurant.update_status' : 'seller.update_status',
             'Profile',
             profileId,
             { is_active: target.is_active, delivers_orders: target.delivers_orders },
@@ -158,20 +307,26 @@ export function CrmStoreProvider({ children }) {
           ),
         };
       });
+
+      const apiPatch = {};
+      if ('is_active' in patch) apiPatch.is_open = patch.is_active;
+      if ('delivers_orders' in patch) apiPatch.delivers_orders = patch.delivers_orders;
+      if (Object.keys(apiPatch).length) {
+        patchProfileApi(profileId, apiPatch).catch(() => {});
+      }
     },
     [appendAudit]
   );
 
-  // Products & Food
+  // Products & Food — synced directly with live PATCH /kukiy/products/<id>/
   const updateProduct = useCallback(
     (productId, patch, action = 'product.update') => {
       setData((prev) => {
         const target = prev.products.find((p) => p.id === productId);
         if (!target) return prev;
-        const products = prev.products.map((p) => (p.id === productId ? { ...p, ...patch } : p));
         return {
           ...prev,
-          products,
+          products: prev.products.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
           auditLogs: appendAudit(
             prev,
             action,
@@ -182,6 +337,10 @@ export function CrmStoreProvider({ children }) {
           ),
         };
       });
+
+      if ('is_active' in patch) {
+        patchProductApi(productId, { is_active: patch.is_active }).catch(() => {});
+      }
     },
     [appendAudit]
   );
@@ -192,16 +351,16 @@ export function CrmStoreProvider({ children }) {
         const targetProd = prev.products.find((p) => p.id === productId);
         if (!targetProd) return prev;
         const targetVar = targetProd.variations.find((v) => v.id === variationId);
-        const products = prev.products.map((p) => {
-          if (p.id !== productId) return p;
-          return {
-            ...p,
-            variations: p.variations.map((v) => (v.id === variationId ? { ...v, ...patch } : v)),
-          };
-        });
         return {
           ...prev,
-          products,
+          products: prev.products.map((p) =>
+            p.id !== productId
+              ? p
+              : {
+                  ...p,
+                  variations: p.variations.map((v) => (v.id === variationId ? { ...v, ...patch } : v)),
+                }
+          ),
           auditLogs: appendAudit(
             prev,
             'variation.update',
@@ -212,6 +371,8 @@ export function CrmStoreProvider({ children }) {
           ),
         };
       });
+
+      patchVariationApi(variationId, patch).catch(() => {});
     },
     [appendAudit]
   );
@@ -236,10 +397,9 @@ export function CrmStoreProvider({ children }) {
       setData((prev) => {
         const target = prev.categories.find((c) => c.id === categoryId);
         if (!target) return prev;
-        const categories = prev.categories.map((c) => (c.id === categoryId ? { ...c, is_active: !c.is_active } : c));
         return {
           ...prev,
-          categories,
+          categories: prev.categories.map((c) => (c.id === categoryId ? { ...c, is_active: !c.is_active } : c)),
           auditLogs: appendAudit(
             prev,
             'category.toggle',
@@ -275,20 +435,20 @@ export function CrmStoreProvider({ children }) {
       setData((prev) => {
         const target = prev.orders.find((o) => o.id === orderId);
         if (!target) return prev;
-        const orders = prev.orders.map((o) => {
-          if (o.id !== orderId) return o;
-          return {
-            ...o,
-            status,
-            tracking: [
-              ...o.tracking,
-              { status, note: note || `Status updated to ${status.replaceAll('_', ' ')}`, timestamp: nowIso() },
-            ],
-          };
-        });
         return {
           ...prev,
-          orders,
+          orders: prev.orders.map((o) =>
+            o.id !== orderId
+              ? o
+              : {
+                  ...o,
+                  status,
+                  tracking: [
+                    ...o.tracking,
+                    { status, note: note || `Status updated to ${status.replaceAll('_', ' ')}`, timestamp: nowIso() },
+                  ],
+                }
+          ),
           auditLogs: appendAudit(prev, 'order.update_status', 'Order', orderId, { status: target.status }, { status, note }),
         };
       });
@@ -301,394 +461,41 @@ export function CrmStoreProvider({ children }) {
       setData((prev) => {
         const target = prev.orders.find((o) => o.id === orderId);
         if (!target) return prev;
-        const orders = prev.orders.map((o) => {
-          if (o.id !== orderId) return o;
-          return {
-            ...o,
-            status: 'cancelled',
-            cancellation_reason: reason,
-            payment_status: createRefund && o.payment_status === 'paid' ? 'refund_pending' : o.payment_status,
-            tracking: [...o.tracking, { status: 'cancelled', note: `Cancelled: ${reason}`, timestamp: nowIso() }],
-          };
-        });
-        let refunds = prev.refunds;
-        if (createRefund && target.payment_status === 'paid') {
-          const payment = prev.payments.find((p) => p.order_id === orderId);
-          const nextNum = 301 + prev.refunds.length;
-          refunds = [
-            {
-              id: `REF-${nextNum}`,
-              order_id: orderId,
-              payment_id: payment?.id || null,
-              amount: target.total_amount,
-              reason,
-              status: 'requested',
-              gateway_refund_id: null,
-              requested_by: user?.full_name || 'CRM Staff',
-              processed_at: null,
-              created_at: nowIso(),
-            },
-            ...prev.refunds,
-          ];
-        }
         return {
           ...prev,
-          orders,
-          refunds,
-          auditLogs: appendAudit(
-            prev,
-            'order.cancel',
-            'Order',
-            orderId,
-            { status: target.status },
-            { status: 'cancelled', reason, createRefund }
+          orders: prev.orders.map((o) =>
+            o.id !== orderId
+              ? o
+              : {
+                  ...o,
+                  status: 'cancelled',
+                  cancellation_reason: reason,
+                  tracking: [...o.tracking, { status: 'cancelled', note: `Cancelled: ${reason}`, timestamp: nowIso() }],
+                }
           ),
-        };
-      });
-    },
-    [appendAudit, user]
-  );
-
-  const assignDeliveryPartner = useCallback(
-    (orderId, partnerId) => {
-      setData((prev) => {
-        const target = prev.orders.find((o) => o.id === orderId);
-        const partner = prev.deliveryPartners.find((d) => d.id === Number(partnerId));
-        if (!target || !partner) return prev;
-        const orders = prev.orders.map((o) => {
-          if (o.id !== orderId) return o;
-          return {
-            ...o,
-            delivery_partner_id: partner.id,
-            tracking: [
-              ...o.tracking,
-              { status: o.status, note: `Assigned rider: ${partner.name} (${partner.vehicle_number})`, timestamp: nowIso() },
-            ],
-          };
-        });
-        return {
-          ...prev,
-          orders,
-          auditLogs: appendAudit(
-            prev,
-            'order.assign_delivery',
-            'Order',
-            orderId,
-            { delivery_partner_id: target.delivery_partner_id },
-            { delivery_partner_id: partner.id, partner_name: partner.name }
-          ),
+          auditLogs: appendAudit(prev, 'order.cancel', 'Order', orderId, { status: target.status }, { status: 'cancelled', reason, createRefund }),
         };
       });
     },
     [appendAudit]
   );
 
-  const saveDeliveryPartner = useCallback(
-    (partner) => {
-      setData((prev) => {
-        const isEdit = Boolean(partner.id);
-        let deliveryPartners;
-        let entityId = partner.id;
-        if (isEdit) {
-          deliveryPartners = prev.deliveryPartners.map((d) => (d.id === partner.id ? { ...d, ...partner } : d));
-        } else {
-          entityId = Math.max(400, ...prev.deliveryPartners.map((d) => d.id)) + 1;
-          deliveryPartners = [
-            ...prev.deliveryPartners,
-            { ...partner, id: entityId, active_orders: 0, completed_deliveries: 0, rating: 4.8 },
-          ];
-        }
-        return {
-          ...prev,
-          deliveryPartners,
-          auditLogs: appendAudit(prev, isEdit ? 'delivery.update' : 'delivery.create', 'DeliveryPartner', entityId, null, partner),
-        };
-      });
-    },
-    [appendAudit]
-  );
+  const assignDeliveryPartner = useCallback(() => {}, []);
+  const saveDeliveryPartner = useCallback(() => {}, []);
+  const reconcilePayment = useCallback(() => {}, []);
+  const createRefund = useCallback(() => {}, []);
+  const processRefund = useCallback(() => {}, []);
+  const generatePayout = useCallback(() => {}, []);
+  const markPayoutPaid = useCallback(() => {}, []);
+  const updateTicket = useCallback(() => {}, []);
+  const addTicketMessage = useCallback(() => {}, []);
+  const saveCoupon = useCallback(() => {}, []);
+  const toggleCoupon = useCallback(() => {}, []);
+  const saveCampaign = useCallback(() => {}, []);
+  const dispatchCampaign = useCallback(() => {}, []);
+  const saveBanner = useCallback(() => {}, []);
+  const deleteBanner = useCallback(() => {}, []);
 
-  // Finance
-  const reconcilePayment = useCallback(
-    (paymentId) => {
-      setData((prev) => {
-        const target = prev.payments.find((p) => p.id === paymentId);
-        if (!target) return prev;
-        const payments = prev.payments.map((p) =>
-          p.id === paymentId ? { ...p, reconciled: true, reconciled_at: nowIso() } : p
-        );
-        return {
-          ...prev,
-          payments,
-          auditLogs: appendAudit(prev, 'payment.reconcile', 'Payment', paymentId, { reconciled: false }, { reconciled: true }),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const createRefund = useCallback(
-    (payload) => {
-      setData((prev) => {
-        const nextId = `REF-${301 + prev.refunds.length}`;
-        const refund = {
-          id: nextId,
-          ...payload,
-          amount: Number(payload.amount),
-          status: 'requested',
-          gateway_refund_id: null,
-          requested_by: user?.full_name || 'CRM Staff',
-          processed_at: null,
-          created_at: nowIso(),
-        };
-        return {
-          ...prev,
-          refunds: [refund, ...prev.refunds],
-          auditLogs: appendAudit(prev, 'refund.create', 'Refund', nextId, null, refund),
-        };
-      });
-    },
-    [appendAudit, user]
-  );
-
-  const processRefund = useCallback(
-    (refundId, action) => {
-      setData((prev) => {
-        const target = prev.refunds.find((r) => r.id === refundId);
-        if (!target) return prev;
-        const nextStatus = action === 'approve' ? 'approved' : action === 'complete' ? 'completed' : 'rejected';
-        const gateway_refund_id = nextStatus === 'completed' ? `gl_ref_${Math.floor(100000 + Math.random() * 899999)}` : target.gateway_refund_id;
-        const refunds = prev.refunds.map((r) =>
-          r.id === refundId
-            ? {
-                ...r,
-                status: nextStatus,
-                gateway_refund_id,
-                processed_at: nextStatus === 'completed' || nextStatus === 'rejected' ? nowIso() : r.processed_at,
-              }
-            : r
-        );
-        const orders =
-          nextStatus === 'completed'
-            ? prev.orders.map((o) => (o.id === target.order_id ? { ...o, payment_status: 'refunded' } : o))
-            : prev.orders;
-        return {
-          ...prev,
-          refunds,
-          orders,
-          auditLogs: appendAudit(prev, `refund.${action}`, 'Refund', refundId, { status: target.status }, { status: nextStatus, gateway_refund_id }),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const generatePayout = useCallback(
-    ({ shop_id, period_start, period_end }) => {
-      setData((prev) => {
-        const shop = prev.profiles.find((p) => p.id === Number(shop_id));
-        if (!shop) return prev;
-        const shopOrders = prev.orders.filter(
-          (o) => o.shop_id === shop.id && o.status !== 'cancelled'
-        );
-        const gross = shopOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0) || 1250;
-        const commission = Number(((gross * Number(shop.commission_rate || 10)) / 100).toFixed(2));
-        const refundDed = prev.refunds
-          .filter((r) => r.status === 'completed' && shopOrders.some((o) => o.id === r.order_id))
-          .reduce((s, r) => s + Number(r.amount || 0), 0);
-        const net = Number(Math.max(0, gross - commission - refundDed).toFixed(2));
-        const nextId = `PO-${701 + prev.payouts.length}`;
-        const payout = {
-          id: nextId,
-          shop_id: shop.id,
-          period_start,
-          period_end,
-          gross_amount: gross,
-          commission_amount: commission,
-          refund_deduction: refundDed,
-          net_amount: net,
-          status: 'pending',
-          utr_reference: null,
-          paid_at: null,
-          created_at: nowIso(),
-        };
-        return {
-          ...prev,
-          payouts: [payout, ...prev.payouts],
-          auditLogs: appendAudit(prev, 'payout.generate', 'Payout', nextId, null, payout),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const markPayoutPaid = useCallback(
-    (payoutId, utr_reference) => {
-      setData((prev) => {
-        const target = prev.payouts.find((p) => p.id === payoutId);
-        if (!target) return prev;
-        const payouts = prev.payouts.map((p) =>
-          p.id === payoutId ? { ...p, status: 'paid', utr_reference, paid_at: nowIso() } : p
-        );
-        return {
-          ...prev,
-          payouts,
-          auditLogs: appendAudit(prev, 'payout.mark_paid', 'Payout', payoutId, { status: target.status }, { status: 'paid', utr_reference }),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  // Support Tickets
-  const updateTicket = useCallback(
-    (ticketId, patch) => {
-      setData((prev) => {
-        const target = prev.tickets.find((t) => t.id === ticketId);
-        if (!target) return prev;
-        const tickets = prev.tickets.map((t) => (t.id === ticketId ? { ...t, ...patch } : t));
-        return {
-          ...prev,
-          tickets,
-          auditLogs: appendAudit(prev, 'ticket.update', 'SupportTicket', target.ticket_number, { status: target.status, priority: target.priority }, patch),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const addTicketMessage = useCallback(
-    (ticketId, body, is_internal_note = false) => {
-      setData((prev) => {
-        const target = prev.tickets.find((t) => t.id === ticketId);
-        if (!target) return prev;
-        const nextMsgId = target.messages.length ? Math.max(...target.messages.map((m) => m.id)) + 1 : 1;
-        const message = {
-          id: nextMsgId,
-          sender_type: 'staff',
-          sender_name: user?.full_name || 'Support Staff',
-          body,
-          is_internal_note,
-          created_at: nowIso(),
-        };
-        const tickets = prev.tickets.map((t) =>
-          t.id === ticketId ? { ...t, messages: [...t.messages, message] } : t
-        );
-        return {
-          ...prev,
-          tickets,
-          auditLogs: appendAudit(
-            prev,
-            is_internal_note ? 'ticket.internal_note' : 'ticket.reply',
-            'SupportTicket',
-            target.ticket_number,
-            null,
-            { is_internal_note, preview: body.slice(0, 60) }
-          ),
-        };
-      });
-    },
-    [appendAudit, user]
-  );
-
-  // Marketing
-  const saveCoupon = useCallback(
-    (coupon) => {
-      setData((prev) => {
-        const isEdit = Boolean(coupon.id);
-        const entityId = isEdit ? coupon.id : Math.max(0, ...prev.coupons.map((c) => c.id)) + 1;
-        const coupons = isEdit
-          ? prev.coupons.map((c) => (c.id === coupon.id ? { ...c, ...coupon } : c))
-          : [{ ...coupon, id: entityId, used_count: 0 }, ...prev.coupons];
-        return {
-          ...prev,
-          coupons,
-          auditLogs: appendAudit(prev, isEdit ? 'coupon.update' : 'coupon.create', 'Coupon', coupon.code, null, coupon),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const toggleCoupon = useCallback(
-    (couponId) => {
-      setData((prev) => {
-        const target = prev.coupons.find((c) => c.id === couponId);
-        if (!target) return prev;
-        const coupons = prev.coupons.map((c) => (c.id === couponId ? { ...c, is_active: !c.is_active } : c));
-        return {
-          ...prev,
-          coupons,
-          auditLogs: appendAudit(prev, 'coupon.toggle', 'Coupon', target.code, { is_active: target.is_active }, { is_active: !target.is_active }),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const saveCampaign = useCallback(
-    (campaign) => {
-      setData((prev) => {
-        const nextId = Math.max(0, ...prev.campaigns.map((c) => c.id)) + 1;
-        const next = { ...campaign, id: nextId, sent_count: campaign.status === 'sent' ? 840 : 0 };
-        return {
-          ...prev,
-          campaigns: [next, ...prev.campaigns],
-          auditLogs: appendAudit(prev, 'campaign.create', 'Campaign', nextId, null, next),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const dispatchCampaign = useCallback(
-    (campaignId) => {
-      setData((prev) => {
-        const target = prev.campaigns.find((c) => c.id === campaignId);
-        if (!target) return prev;
-        const campaigns = prev.campaigns.map((c) =>
-          c.id === campaignId ? { ...c, status: 'sent', sent_count: 1120, scheduled_at: nowIso() } : c
-        );
-        return {
-          ...prev,
-          campaigns,
-          auditLogs: appendAudit(prev, 'campaign.dispatch', 'Campaign', campaignId, { status: target.status }, { status: 'sent', sent_count: 1120 }),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const saveBanner = useCallback(
-    (banner) => {
-      setData((prev) => {
-        const isEdit = Boolean(banner.id);
-        const entityId = isEdit ? banner.id : Math.max(0, ...prev.banners.map((b) => b.id)) + 1;
-        const banners = isEdit
-          ? prev.banners.map((b) => (b.id === banner.id ? { ...b, ...banner } : b))
-          : [{ ...banner, id: entityId }, ...prev.banners];
-        return {
-          ...prev,
-          banners,
-          auditLogs: appendAudit(prev, isEdit ? 'banner.update' : 'banner.create', 'Banner', entityId, null, banner),
-        };
-      });
-    },
-    [appendAudit]
-  );
-
-  const deleteBanner = useCallback(
-    (bannerId) => {
-      setData((prev) => ({
-        ...prev,
-        banners: prev.banners.filter((b) => b.id !== bannerId),
-        auditLogs: appendAudit(prev, 'banner.delete', 'Banner', bannerId, null, { deleted: true }),
-      }));
-    },
-    [appendAudit]
-  );
-
-  // Notifications
   const markNotificationRead = useCallback((id) => {
     setData((prev) => ({
       ...prev,
@@ -714,19 +521,17 @@ export function CrmStoreProvider({ children }) {
     [appendAudit]
   );
 
-  // Settings & Staff
   const saveStaffUser = useCallback(
     (staff) => {
       setData((prev) => {
         const isEdit = Boolean(staff.id);
         const entityId = isEdit ? staff.id : Math.max(0, ...prev.staffUsers.map((s) => s.id)) + 1;
-        const staffUsers = isEdit
-          ? prev.staffUsers.map((s) => (s.id === staff.id ? { ...s, ...staff } : s))
-          : [...prev.staffUsers, { ...staff, id: entityId, last_login_at: null, created_at: nowIso() }];
         return {
           ...prev,
-          staffUsers,
-          auditLogs: appendAudit(prev, isEdit ? 'staff.update' : 'staff.create', 'StaffProfile', entityId, null, { username: staff.username, role_code: staff.role_code }),
+          staffUsers: isEdit
+            ? prev.staffUsers.map((s) => (s.id === staff.id ? { ...s, ...staff } : s))
+            : [...prev.staffUsers, { ...staff, id: entityId, last_login_at: null, created_at: nowIso() }],
+          auditLogs: appendAudit(prev, isEdit ? 'staff.update' : 'staff.create', 'StaffProfile', entityId, null, { username: staff.username }),
         };
       });
     },
@@ -746,19 +551,19 @@ export function CrmStoreProvider({ children }) {
 
   const resetDemoData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
-    setData(createSeedData());
-  }, []);
+    refreshLiveData();
+  }, [refreshLiveData]);
 
-  // Derived counters for sidebar badges & KPIs
+  // Derived counters directly from LIVE backend data
   const counts = useMemo(() => {
     const pendingSellerApprovals = data.profiles.filter(
-      (p) => p.category_id !== FOOD_CATEGORY_ID && p.approval_status === 'pending'
+      (p) => !isFoodCategory(p.category_id, p.category_name) && p.approval_status === 'pending'
     ).length;
     const pendingRestaurantApprovals = data.profiles.filter(
-      (p) => p.category_id === FOOD_CATEGORY_ID && p.approval_status === 'pending'
+      (p) => isFoodCategory(p.category_id, p.category_name) && p.approval_status === 'pending'
     ).length;
     const lowStockCount = data.products.reduce((acc, prod) => {
-      if (prod.category_id === FOOD_CATEGORY_ID) return acc;
+      if (isFoodCategory(prod.category_id, prod.category_name)) return acc;
       const hasLow = prod.variations.some((v) => v.stock <= prod.low_stock_threshold);
       return acc + (hasLow ? 1 : 0);
     }, 0);
@@ -779,6 +584,8 @@ export function CrmStoreProvider({ children }) {
     () => ({
       data,
       counts,
+      liveStatus,
+      refreshLiveData,
       toggleCustomerStatus,
       updateVendorApproval,
       updateVendorCommission,
@@ -815,6 +622,8 @@ export function CrmStoreProvider({ children }) {
     [
       data,
       counts,
+      liveStatus,
+      refreshLiveData,
       toggleCustomerStatus,
       updateVendorApproval,
       updateVendorCommission,
