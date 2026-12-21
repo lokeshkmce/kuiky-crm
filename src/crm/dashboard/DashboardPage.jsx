@@ -168,7 +168,6 @@ export default function DashboardPage() {
           icon={ShoppingBag}
           iconBg="#fef3c7"
           iconColor="#d97706"
-          accentColor={counts.pendingOrders > 0 ? '#f59e0b' : '#10b981'}
           footer={`${data.orders.length} total orders`}
           actionLabel="Open orders"
           to="/crm/orders?status=pending"
@@ -179,7 +178,6 @@ export default function DashboardPage() {
           icon={Clock}
           iconBg="#fee2e2"
           iconColor="#dc2626"
-          accentColor={kpis.pendingTotal > 0 ? '#ef4444' : '#10b981'}
           delta={
             kpis.pendingTotal > 0
               ? `${counts.pendingSellerApprovals} seller · ${counts.pendingRestaurantApprovals} food`
@@ -196,7 +194,6 @@ export default function DashboardPage() {
           icon={AlertTriangle}
           iconBg="#ffedd5"
           iconColor="#c2410c"
-          accentColor={counts.lowStockCount > 0 ? '#f97316' : '#10b981'}
           footer="Below minimum stock"
           actionLabel="Restock"
           to="/crm/products/low-stock"
@@ -207,7 +204,6 @@ export default function DashboardPage() {
           icon={Headphones}
           iconBg="#dbeafe"
           iconColor="#2563eb"
-          accentColor={counts.openTickets > 0 ? '#2563eb' : '#10b981'}
           footer="Reply within 4 hours"
           actionLabel="Reply"
           to="/crm/support"
